@@ -391,8 +391,9 @@ model OrderEvent {
   type        String
   data        Json?
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  actorUserId String?  @map("actor_user_id")
-  actorRiderId Int?      @map("actor_rider_id") // NEW
+  actorType   ActorType @map("actor_type")         // who did it: USER | RIDER | CUSTOMER | SYSTEM
+  actorUserId String?  @map("actor_user_id")      // set when actorType = USER
+  actorRiderId Int?      @map("actor_rider_id")   // set when actorType = RIDER
 
   order      Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
   actorUser  User?  @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
@@ -924,7 +925,7 @@ enum ActorType {
   USER     @map("user")      // admin / dispatcher / business
   RIDER    @map("rider")     // via private link
   CUSTOMER @map("customer")  // WhatsApp / order page
-
+  SYSTEM   @map("system")    // jobs, webhooks, cron
 }
 
 

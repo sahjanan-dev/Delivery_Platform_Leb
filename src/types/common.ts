@@ -25,6 +25,9 @@ export const bigintSchema = z
 // Json columns: any JSON value except null
 export const jsonSchema = z.custom<Prisma.InputJsonValue>((v) => v !== undefined && v !== null, "Must be JSON");
 
+// Better Auth ids (User.id, Session.id): plain strings, not UUIDs or numbers
+export const authIdSchema = z.string().trim().min(1).max(64);
+
 // PATCH bodies must change at least one field
 export const notEmpty = (data: object) => Object.keys(data).length > 0;
 export const notEmptyMessage = { message: "Nothing to update" };

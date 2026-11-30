@@ -72,4 +72,5 @@ export type SafeAccount = {
   refreshTokenExpiresAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
-};
+}
+
