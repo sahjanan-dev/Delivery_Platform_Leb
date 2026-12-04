@@ -1,4 +1,4 @@
-import { SessionRepository, type SessionRow } from "@/repository/session-repository";
+ import { SessionRepository, type SessionRow } from "@/repository/session-repository";
 import { ForbiddenException } from "@/exceptions/forbidden-exception";
 import { NotFoundException } from "@/exceptions/not-found-exception";
 import type { Paginated } from "@/types/common";
