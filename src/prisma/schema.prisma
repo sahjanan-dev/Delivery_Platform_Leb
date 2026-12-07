@@ -118,6 +118,8 @@ model Area {
   OrderdropoffArea   Order[]  @relation("OrderDropoffArea")
 
   @@map("areas")
+  //@@index([centroid], type: Gist)//That's fine for a few hundred areas. Adding @@index([centroid], type: Gist) to the Area model and running a migration
+  // would make it fast, like the index on Zone.geom.
 
 }
 

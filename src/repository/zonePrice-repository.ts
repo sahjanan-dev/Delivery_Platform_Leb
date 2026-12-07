@@ -21,18 +21,23 @@ const withZonesSelect = {
 
 const summarySelect = { fromZone: true, toZone: true, priceUsd: true } satisfies Prisma.ZonePriceSelect;
 
-type SummaryRow = Prisma.ZonePriceGetPayload<{ select: typeof summarySelect }>;
-type WithZonesRow = Prisma.ZonePriceGetPayload<{ select: typeof withZonesSelect }>;
+type SummaryRow = Prisma.ZonePriceGetPayload<{ select: typeof summarySelect }>;// = { fromZone: string; toZone: string; priceUsd: Prisma.Decimal }
+type WithZonesRow = Prisma.ZonePriceGetPayload<{ select: typeof withZonesSelect }>;// = {
+//     fromZone: string; toZone: string; priceUsd: Prisma.Decimal;
+//     from: { code: string; name: string };
+//     to:   { code: string; name: string };
+//   }
 
 // What the service sends to the database
 export type ZonePriceCreateData = ZonePriceKey & { priceUsd: string };
 export type ZonePriceFilter = Partial<ZonePriceKey>;
 
-// Turns a Prisma row into what the API returns: same keys, but the Decimal price becomes a 2-decimal string (3.5 -> "3.50")
+//Turns a Prisma row into what the API returns: same keys,
+//  but the Decimal price becomes a 2-decimal string (3.5 -> "3.50")
 const toSummary = (row: SummaryRow): ZonePriceSummary => ({
-  fromZone: row.fromZone,
-  toZone: row.toZone,
-  priceUsd: row.priceUsd.toFixed(2),
+  fromZone: row.fromZone,//entier row from fromZone
+  toZone: row.toZone,//entier row from toZone
+  priceUsd: row.priceUsd.toFixed(2),//convert decimal to string
 });
 
 const toWithZones = (row: WithZonesRow): ZonePriceWithZones => ({ ...toSummary(row), from: row.from, to: row.to });
