@@ -8,7 +8,6 @@ import { ClientPhoneRepository } from "@/repository/clientPhone-repository";
 import { isDatabaseDown, isPrismaError } from "@/exceptions/prisma-exception";
 import type { ClientStatus, ClientSource } from "@/app/generated/prisma/enums";
 import type { ClientSummary, ClientWithPhones, CreateClientInput, UpdateClientInput } from "@/types/client-type";
-import { ConflictException } from "@/exceptions/conflict-exception";
 
 // clients has no PostGIS column, so the generated Prisma client handles every query.
 // waId is unique: a second client with the same WhatsApp id is refused (error P2002).
@@ -204,20 +203,13 @@ export class ClientRepository {
   // Deleting a client also deletes its phones, addresses, conversations and order forms (onDelete: Cascade).
   // Prefer erase() for clients who have orders.
   static async delete(id: number): Promise<void> {
-  try {
-    await prisma.$transaction(async (tx) => {
-      const orders = await tx.order.count({ where: { clientId: id } });
-      if (orders > 0) {
-        throw new ConflictException(
-          `The client ${id} has ${orders} order(s), so it can't be deleted. Erase their personal data instead.`,
-        );
+    try {
+      await prisma.client.delete({ where: { id } });
+    } catch (err) {
+      if (isPrismaError(err, "P2025")) {
+        throw new NotFoundException(`No client found with the id ${id}. It may have already been deleted.`);
       }
-      await tx.client.delete({ where: { id } });
-    });
-  } catch (err) {
-    if (err instanceof ConflictException) throw err;
-    if (isPrismaError(err, "P2025")) { throw new NotFoundException(`No client found with the id ${id}.
-       It may have already been deleted.`); }   // 404 metel ma kenet
-    throw databaseError(err, "delete the client");
+      throw databaseError(err, "delete the client");
+    }
   }
-}}
+}
