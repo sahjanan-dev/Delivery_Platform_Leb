@@ -152,6 +152,17 @@ export class AddressRepository {
     }
   }
 
+  // Deletes every saved address of one client (used when the client's personal data is erased).
+  // Pass the transaction client (tx) to run it inside another repository's transaction.
+  static async deleteByClientId(clientId: number, db: Prisma.TransactionClient = prisma): Promise<number> {
+    try {
+      const { count } = await db.address.deleteMany({ where: { clientId } });
+      return count;
+    } catch (err) {
+      throw databaseError(err, "delete the client's addresses");
+    }
+  }
+
   // orders.pickup_address_id / dropoff_address_id are plain Int columns, not relations,
   // so deleting an address never blocks or changes past orders.
   static async delete(id: number): Promise<void> {

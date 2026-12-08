@@ -39,16 +39,23 @@ const coordinate = (name: string, max: number) =>
 const latAddress = coordinate("lat", 90);
 const lngAddress = coordinate("lng", 180);
 
-// lat and lng must be both present or both absent (null counts as present when clearing)
+// lat and lng must be sent together, and both be a value or both be null:
+//   neither sent            -> ok (the point is not touched)
+//   both values             -> ok (sets the point)
+//   both null               -> ok (clears the point)
+//   only one sent, or one value + one null -> refused (would leave half a point)
 const latLngTogether = (data: { lat?: unknown; lng?: unknown }) => {
   const hasLat = data.lat !== undefined;
   const hasLng = data.lng !== undefined;
 
-  if (hasLat && !hasLng) return false; // lat without lng
-  if (hasLng && !hasLat) return false; // lng without lat
-  return true; // both sent, or neither
+  if (hasLat !== hasLng) return false; // lat without lng, or lng without lat
+  if (!hasLat) return true; // neither sent
+  return (data.lat === null) === (data.lng === null); // both values, or both null
 };
-const latLngTogetherMessage = { message: "lat and lng must be sent together", path: ["lat"] };
+const latLngTogetherMessage = {
+  message: "lat and lng must be sent together, both as numbers or both as null",
+  path: ["lat"],
+};
 
 // ---------- Schemas (validate with .parse) ----------
 
