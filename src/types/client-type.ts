@@ -27,7 +27,7 @@ import { notEmpty, notEmptyMessage, paginationSchema } from "@/types/common";
 // ---------- Reusable field rules ----------
 
 // WhatsApp ids are digits only, country code first ("96170123456")
-const waIdClient = z
+const phoneSchema = z
   .string()
   .trim()
   .regex(/^\d{6,20}$/, "waId must be 6 to 20 digits, country code first, no + or spaces");
@@ -41,7 +41,7 @@ const positiveId = z.coerce.number().int().positive();
 
 export const createClient = z
   .object({
-    waId: waIdClient,
+    waId: phoneSchema,
     name: nameClient.nullable().optional(),
     profileName: nameClient.nullable().optional(),
     source: z.enum(ClientSource).nullable().optional(),
@@ -97,7 +97,7 @@ export const clientId = z.object({
 
 // Route params: /api/clients/by-wa/:waId
 export const clientWaId = z.object({
-  waId: waIdClient,
+  waId: phoneSchema,
 });
 
 // ---------- Types ----------

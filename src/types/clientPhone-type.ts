@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { PhoneKind } from "@/app/generated/prisma/enums";
 import { notEmpty, notEmptyMessage, paginationSchema } from "@/types/common";
+import { normalizePhone } from "@/lib/phone";
 
 // A ClientPhone is one phone number of a client (a client can have several):
 //   id        -> autoincrement Int
@@ -14,15 +15,15 @@ import { notEmpty, notEmptyMessage, paginationSchema } from "@/types/common";
 
 // ---------- Reusable field rules ----------
 
-// Accepts "+961 70 123 456", "961-70-123456" or "96170123456" and keeps only the digits,
-// so the same number is always saved the same way (and the unique check really works).
-const phoneClient = z
-  .string()
-  .trim()
-  .transform((v) => v.replace(/[\s\-().+]/g, ""))
-  .refine((v) => /^\d{6,20}$/.test(v), {
-    message: "phone must be 6 to 20 digits, country code first (spaces, dashes and + are removed)",
-  });
+// Any phone number, saved as digits with the country code first ("96170123456")
+export const phoneSchema = z.string().transform((v, ctx) => {
+  const phone = normalizePhone(v);
+  if (!phone) {
+    ctx.addIssue({ code: "custom", message: "Invalid phone number. Write a foreign number with + and its country code." });
+    return z.NEVER;
+  }
+  return phone;
+});
 
 const labelPhone = z.string().trim().min(1).max(50);
 const positiveId = z.coerce.number().int().positive();
@@ -33,7 +34,7 @@ const positiveId = z.coerce.number().int().positive();
 export const createClientPhone = z
   .object({
     clientId: positiveId,
-    phone: phoneClient,
+    phone: phoneSchema,
     kind: z.enum(PhoneKind),
     isPrimary: z.boolean().optional(),
     label: labelPhone.nullable().optional(),
@@ -43,7 +44,7 @@ export const createClientPhone = z
 // id, clientId and createdAt are never changed through PATCH. Send null to clear the label.
 export const updateClientPhone = z
   .object({
-    phone: phoneClient,
+    phone: phoneSchema,
     kind: z.enum(PhoneKind),
     isPrimary: z.boolean(),
     label: labelPhone.nullable(),

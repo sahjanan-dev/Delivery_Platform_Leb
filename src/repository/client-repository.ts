@@ -135,6 +135,27 @@ export class ClientRepository {
     }
   }
 
+  // Used by the WhatsApp webhook: the client writing to us, created on their first message.
+  // Prisma runs this upsert as INSERT ... ON CONFLICT. If two messages from a new client
+  // still race and one gets P2002, the client now exists, so it is loaded instead.
+  // An existing client is returned unchanged.
+  static async findOrCreateByWaId(waId: string, profileName: string | null): Promise<ClientSummary> {
+    try {
+      return await prisma.client.upsert({
+        where: { waId },
+        create: { waId, profileName, source: "whatsapp" },
+        update: {},
+        select: summarySelect,
+      });
+    } catch (err) {
+      if (isPrismaError(err, "P2002")) {
+        const existing = await prisma.client.findUnique({ where: { waId }, select: summarySelect });
+        if (existing) return existing;
+      }
+      throw databaseError(err, "find or create the client by WhatsApp id");
+    }
+  }
+
   // createdAt, updatedAt and status (active) are filled in by the database when not sent
   // P2002 -> the waId is already used
   static async create(data: ClientCreateData): Promise<ClientSummary> {
