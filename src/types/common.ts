@@ -1,3 +1,4 @@
+import { normalizePhone } from "@/lib/phone";
 import { z } from "zod";
 import type { Prisma } from "@/app/generated/prisma/client";
 
@@ -5,6 +6,16 @@ import type { Prisma } from "@/app/generated/prisma/client";
 export const paginationSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   offset: z.coerce.number().int().min(0).default(0),
+});
+
+// Any phone number, saved as digits with the country code first ("96170123456")
+export const phoneSchema = z.string().transform((v, ctx) => {
+  const phone = normalizePhone(v);
+  if (!phone) {
+    ctx.addIssue({ code: "custom", message: "Invalid phone number. Write a foreign number with + and its country code." });
+    return z.NEVER;
+  }
+  return phone;
 });
 
 export type Pagination = z.infer<typeof paginationSchema>;

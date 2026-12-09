@@ -1,11 +1,21 @@
 import { AccountService } from "@/services/account-service";
 import { handleError, json } from "@/exceptions/handle-error";
+import { ForbiddenException } from "@/exceptions/forbidden-exception";
+import { getUserActor } from "@/lib/get-actor";
 
 // All HTTP handlers for accounts live here.
 // Next.js finds them through the small files in src/app/api/accounts/ that re-export them.
 
 type params = { params: Promise<{ id: string }> };
 
+// Only admins can manage users: a user's role is set here, so anyone else could make themselves an admin.
+// 401 if not signed in, 403 if signed in as anyone but an ADMIN
+async function requireAdmin(req: Request): Promise<void> {
+  const actor = await getUserActor(req);
+  if (actor.role !== "ADMIN") {
+    throw new ForbiddenException("Only admins can manage users.");
+  }
+}
 export class AccountRoute {
   // GET /api/accounts?limit=20&offset=0
   static async list(req: Request): Promise<Response> {
@@ -47,6 +57,7 @@ export class AccountRoute {
   // DELETE /api/accounts/:id (204 = deleted, no body)
   static async delete(_req: Request, { params }: params): Promise<Response> {
     try {
+      await requireAdmin(_req); // only admins can delete accounts
       await AccountService.delete(await params);
       return new Response(null, { status: 204 });
     } catch (err) {

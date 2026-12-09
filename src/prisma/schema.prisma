@@ -169,10 +169,12 @@ model Client {
   erasedAt           DateTime?      @map("erased_at") @db.Timestamptz(6)
   clientPhones       ClientPhone[]
   Addresses Address[]
-  conversations Conversation[] 
+  conversations Conversation?
   orderforms OrderForm[]
   @@index([areaId], map: "clients_area_idx")
   @@map("clients")
+  orders Order[]
+
 }
 
 model ClientPhone {
@@ -191,7 +193,7 @@ model ClientPhone {
 
 model Conversation {
   id       Int    @id @default(autoincrement())
-  clientId        Int    @map("client_id")
+  clientId        Int   @unique @map("client_id")
   mode          ConversationMode @default(bot)
   humanUntil    DateTime?        @map("human_until") @db.Timestamptz(6)
   state         String           @default("idle")
@@ -201,8 +203,7 @@ model Conversation {
   pausedBy      PausedBy?        @map("paused_by")
     client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
-  @@index([clientId])
-
+  
   @@map("conversations")
 }
 
@@ -380,6 +381,8 @@ model Order {
   dropoffZoneRef Zone? @relation("OrderDropoffZone", fields: [dropoffZone], references: [code])
   pickupArea     Area? @relation("OrderPickupArea",  fields: [pickupAreaId],  references: [id])
   dropoffArea    Area? @relation("OrderDropoffArea", fields: [dropoffAreaId], references: [id])
+  client Client? @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  rider  Rider?  @relation(fields: [riderId],  references: [id], onDelete: Restrict)
 
 }
 
@@ -405,7 +408,7 @@ model OrderEvent {
   @@map("order_events")
   @@index([actorRiderId])
   OrderAssigments OrderAssignment[]
-
+  
 }
 
 model OrderForm {
@@ -463,6 +466,7 @@ model Rider {
   @@map("riders")
   orderEvents OrderEvent[]
   OrderAssigments OrderAssignment[]
+  orders Order[]
 }
 
 model RiderTelegramLink {

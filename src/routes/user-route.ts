@@ -1,11 +1,21 @@
 import { UserService } from "@/services/user-service";
 import { handleError, json } from "@/exceptions/handle-error";
+import { ForbiddenException } from "@/exceptions/forbidden-exception";
+import { getUserActor } from "@/lib/get-actor";
 
 // All HTTP handlers for users live here.
 // Next.js finds them through the small files in src/app/api/users/ that re-export them.
 
 type Ctx = { params: Promise<{ id: string }> };
 
+// Only admins can manage users: a user's role is set here, so anyone else could make themselves an admin.
+// 401 if not signed in, 403 if signed in as anyone but an ADMIN
+async function requireAdmin(req: Request): Promise<void> {
+  const actor = await getUserActor(req);
+  if (actor.role !== "ADMIN") {
+    throw new ForbiddenException("Only admins can manage users.");
+  }
+}
 export class UserRoute {
   // GET /api/users?limit=20&offset=0
   static async list(req: Request): Promise<Response> {
@@ -47,6 +57,7 @@ export class UserRoute {
   // DELETE /api/users/:id (soft delete)
   static async delete(_req: Request, { params }: Ctx): Promise<Response> {
     try {
+      await requireAdmin(_req); // only admins can delete users
       return json(await UserService.delete(await params));
     } catch (err) {
       return handleError(err);
