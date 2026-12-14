@@ -1,31 +1,133 @@
 import { ClientRepository } from "@/repository/client-repository";
 import { WaMessageRepository } from "@/repository/waMessage-repository";
-import { sendText } from "@/lib/whatsapp";
+import { ConversationRepository, type ConversationSummary } from "@/repository/conversation-repository";
+import { sendButtons, sendText, type ReplyButton, type SentMessage } from "@/lib/whatsapp";
 import type { Prisma } from "@/app/generated/prisma/client";
 import type { ClientSummary } from "@/types/client-type";
+import type { OrderFormQuote } from "@/types/orderForm-type";
 import { webhookPayload, type WaContact, type WaInboundMessage } from "@/types/whatsapp-type";
 
 // What happens when a client writes to us on WhatsApp:
 //   1. save the message in wa_messages (a wamid seen before = Meta retrying -> skip it)
 //   2. find the client by wa_id, or create them on their first message
-//   3. answer
-//   4. save our reply and mark the message as handled
-//
-// For now every message gets the same greeting. The chatbot steps (conversations.state)
-// come later and replace replyFor().
+//   3. answer (and save our reply), unless our staff is talking to the client
+//   4. mark the message as handled
 
 // Clients we must not answer automatically.
 const SILENT_STATUSES = new Set<ClientSummary["status"]>(["blocked","inactive","do_not_deliver"]);
 
-function greetingFor(client: ClientSummary): string {
-  // Use the confirmed name if we have one, 
-  //otherwise the client's WhatsApp profile name (null if neither).
-  const name = client.name ?? client.profileName;
-  // Greet the client by name if we know it,
-  //  otherwise send the greeting without a name.
-  return name
-    ? `Hi ${name}! 👋 Thanks for contacting us. How can we help you today?`
-    : "Hi! 👋 Thanks for contacting us. How can we help you today?";
+// Messages that need no answer: a reaction is only an emoji put on (or removed from) another message.
+const SILENT_TYPES = new Set(["reaction"]);
+
+// How long the bot stays silent after the client taps "Talk to us".
+const HUMAN_HOURS = 12;
+
+// The ids come back in the webhook when a button is tapped. We act on the id and never on the title,
+// so the titles can be changed or translated freely (20 characters at most).
+const BUTTON = {
+  sendPackage: "send_package",
+  buyBring: "buy_bring",
+  talkToUs: "talk_to_us",
+  confirmOrder: "confirm_order:", // + the order id, e.g. "confirm_order:152"
+} as const;
+
+const TALK_TO_US: ReplyButton = { id: BUTTON.talkToUs, title: "Talk to us" };
+
+const MENU: ReplyButton[] = [
+  { id: BUTTON.sendPackage, title: "Send a package" },
+  { id: BUTTON.buyBring, title: "Buy & bring" },
+  TALK_TO_US,
+];
+
+// Every message we send goes through here: saved as "pending" first, then sent, then marked "sent".
+// So a message is never sent without a row, and a reply already saved is never sent a second time.
+// Returns false when it was not sent because the inbound message already has its reply (a Meta retry).
+// If it can't be saved, nothing is sent and the error is thrown.
+// If WhatsApp refuses it, the row is marked "failed" and the error is thrown: Meta's retry sends it again.
+// If marking it "sent" fails, the client did get it: only logged, and the row stays "pending" so it is never resent.
+type Outgoing = { waId: string; type: string; intended: Prisma.InputJsonValue; replyToId?: number; orderId?: number };
+
+async function sendSaved(out: Outgoing, send: () => Promise<SentMessage>): Promise<boolean> {
+  const id = await WaMessageRepository.savePending({
+    waId: out.waId,
+    type: out.type,
+    payload: out.intended,
+    replyToId: out.replyToId ?? null,
+    orderId: out.orderId ?? null,
+  });
+  if (id === null) return false;
+
+  let sent: SentMessage;
+  try {
+    sent = await send();
+  } catch (err) {
+    await WaMessageRepository.markSendFailed(id, err instanceof Error ? err.message : String(err));
+    throw err;
+  }
+  await WaMessageRepository.markSent(id, sent.wamid, sent.payload as Prisma.InputJsonValue).catch((err) =>
+    console.error(`[WhatsappService] message ${id} was sent but is still marked pending:`, err),
+  );
+  return true;
+}
+
+// The client and the inbound message (wa_messages.id) we are answering.
+// One inbound message gets one reply at most (wa_messages.reply_to_id is unique).
+type Inbound = { client: ClientSummary; messageId: number };
+
+async function replyText(to: Inbound, body: string): Promise<void> {
+  await sendSaved(
+    { waId: to.client.waId, type: "text", intended: { body }, replyToId: to.messageId },
+    () => sendText(to.client.waId, body),
+  );
+}
+
+async function replyButtons(to: Inbound, body: string, buttons: ReplyButton[]): Promise<void> {
+  await sendSaved(
+    { waId: to.client.waId, type: "interactive", intended: { body, buttons }, replyToId: to.messageId },
+    () => sendButtons(to.client.waId, body, buttons),
+  );
+}
+
+async function sendMenu(to: Inbound): Promise<void> {
+  // The name we have for the client, otherwise their WhatsApp profile name (null if neither).
+  const name = to.client.name ?? to.client.profileName;
+  await replyButtons(to, `${name ? `Hi ${name}` : "Hi"} 👋 What can we do for you?`, MENU);
+}
+
+// Temporary: the order form (link to the map page) is not built yet.
+async function sendOrderComingSoon(to: Inbound): Promise<void> {
+  await replyButtons(to, "Ordering here is coming soon. To order now, talk to our team.", [TALK_TO_US]);
+}
+
+// The reply goes first: if sending fails, the bot is not paused yet, so Meta's retry answers the client.
+// If pausing fails after the reply was sent, the retry finds the reply saved, skips it and only pauses.
+async function handOverToHuman(to: Inbound): Promise<void> {
+  await replyText(to, "Sure! Someone from our team will reply to you here.");
+  await ConversationRepository.pauseBot(to.client.id, new Date(Date.now() + HUMAN_HOURS * 60 * 60 * 1000));
+}
+
+// Is our staff talking to this client? When humanUntil has passed, the bot takes over again.
+async function isWithHuman(conversation: ConversationSummary): Promise<boolean> {
+  if (conversation.mode !== "human") return false;
+  if (!conversation.humanUntil || conversation.humanUntil > new Date()) return true;
+  await ConversationRepository.resumeBot(conversation.clientId);
+  return false;
+}
+
+// Chooses the answer: the button the client tapped, or the menu for anything else they send.
+async function answer(to: Inbound, message: WaInboundMessage): Promise<void> {
+  const conversation = await ConversationRepository.findOrCreate(to.client.id);
+  if (await isWithHuman(conversation)) return;
+
+  switch (message.interactive?.button_reply?.id) {
+    case BUTTON.sendPackage:
+    case BUTTON.buyBring:
+      return sendOrderComingSoon(to);
+    case BUTTON.talkToUs:
+      return handOverToHuman(to);
+    default:
+      return sendMenu(to);
+  }
 }
 
 // Already handled = we found or created the client
@@ -45,16 +147,8 @@ async function handleMessage(message: WaInboundMessage, contacts: WaContact[]): 
     const profileName = contacts.find((c) => c.wa_id === message.from)?.profile?.name ?? null;
     const client = await ClientRepository.findOrCreateByWaId(message.from, profileName);
 
-    if (!SILENT_STATUSES.has(client.status)) {
-      const sent = await sendText(client.waId, greetingFor(client));
-      await WaMessageRepository.saveOutbound({
-        wamid: sent.wamid,
-        direction: "out",
-        waId: client.waId,
-        type: "text",
-        payload: sent.payload as Prisma.InputJsonValue,
-        status: "sent",
-      });
+    if (!SILENT_STATUSES.has(client.status) && !SILENT_TYPES.has(message.type)) {
+      await answer({ client, messageId }, message);
     }
 
     await WaMessageRepository.markProcessed(messageId);
@@ -64,7 +158,40 @@ async function handleMessage(message: WaInboundMessage, contacts: WaContact[]): 
   }
 }
 
+// What the quote message shows (the submit answer without quoteSent, which this message decides)
+type QuoteMessage = Omit<OrderFormQuote, "quoteSent">;
+
+// "Package (S)" / "Buy & bring"
+function serviceLabel(quote: QuoteMessage): string {
+  if (quote.service === "errand") return "Buy & bring";
+  return quote.size ? `Package (${quote.size})` : "Package";
+}
+
 export class WhatsappService {
+  // Called after the order form is submitted: sends the price with a Confirm button.
+  // Saved as "pending" before it is sent, like every message (see sendSaved).
+  // Returns false when it could not be saved or sent (the order stays saved as a quote).
+  static async sendQuote(waId: string, quote: QuoteMessage): Promise<boolean> {
+    const route = `${quote.pickupArea ?? "your pickup point"} → ${quote.dropoffArea ?? "your dropoff point"}`;
+    const body =
+      `Order #${quote.orderId}\n` +
+      `${serviceLabel(quote)}: ${route}\n` +
+      `Delivery fee: $${quote.priceUsd}\n\n` +
+      "Tap Confirm and we'll find you a rider.";
+
+    const buttons: ReplyButton[] = [{ id: `${BUTTON.confirmOrder}${quote.orderId}`, title: "Confirm" }];
+    try {
+      return await sendSaved(
+        { waId, type: "interactive", intended: { body, buttons }, orderId: quote.orderId },
+        () => sendButtons(waId, body, buttons),
+      );
+    } catch (err) {
+      // Not saved, or refused by WhatsApp
+      console.error(`[WhatsappService] quote for order ${quote.orderId}:`, err);
+      return false;
+    }
+  }
+
   // POST /api/whatsapp/webhook  (the signature was already checked by the route)
   // Messages are handled one after the other so the replies keep the order they came in.
   static async handleWebhook(body: unknown): Promise<void> {
