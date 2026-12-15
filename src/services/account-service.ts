@@ -1,19 +1,11 @@
-import { randomBytes, randomUUID, scrypt as scryptCallback } from "node:crypto";
-import { promisify } from "node:util";
+import { randomUUID } from "node:crypto";
+// The login checks passwords with this same function's hashes: another one would refuse the right password
+import { hashPassword } from "better-auth/crypto";
 import { AccountRepository } from "@/repository/account-repository";
 import { NotFoundException } from "@/exceptions/not-found-exception";
 import { UniqueException } from "@/exceptions/unique-exception";
 import { paginationSchema, type Paginated } from "@/types/common";
 import { accountIdSchema, createAccountSchema, updateAccountSchema, type SafeAccount } from "@/types/account-types";
-
-const scrypt = promisify(scryptCallback) as (password: string, salt: string, keylen: number) => Promise<Buffer>;
-
-// Never store the plain password: store "salt:hash" (scrypt, 64-byte key).
-async function hashPassword(password: string): Promise<string> {
-  const salt = randomBytes(16).toString("hex");
-  const hash = await scrypt(password.normalize("NFKC"), salt, 64);
-  return `${salt}:${hash.toString("hex")}`;
-}
 
 // Every method takes raw input (unknown) and validates it with Zod .parse().
 // A ZodError becomes a 400 in handleError().
