@@ -9,6 +9,7 @@ import type { Prisma } from "@/app/generated/prisma/client";
 import type { ServiceType } from "@/app/generated/prisma/enums";
 import type { ClientSummary } from "@/types/client-type";
 import type { OrderFormQuote } from "@/types/orderForm-type";
+import type { OrderWithNames } from "@/types/order-type";
 import { webhookPayload, type WaContact, type WaInboundMessage } from "@/types/whatsapp-type";
 
 // What happens when a client writes to us on WhatsApp:
@@ -32,8 +33,8 @@ const BUTTON = {
   sendPackage: "send_package",
   buyBring: "buy_bring",
   talkToUs: "talk_to_us",
-  confirmOrder: "confirm_order:", // + the order id, e.g. "confirm_order:152"
-  declineOrder: "decline_order:", // + the order id
+  confirmOrder: "confirm_order:", // + the order id and the price shown, e.g. "confirm_order:152:3.00"
+  declineOrder: "decline_order:", // + the order id, e.g. "decline_order:152"
 } as const;
 
 const TALK_TO_US: ReplyButton = { id: BUTTON.talkToUs, title: "Talk to us" };
@@ -121,24 +122,35 @@ async function sendOrderLink(to: Inbound, service: ServiceType): Promise<void> {
 }
 
 // The client's answer to a quote, or null when the tapped button is not one of those.
-type QuoteAnswer = { orderId: number; status: "new" | "cancelled" };
+// seenPriceUsd is the price in the message they answered: our staff may have changed it since.
+type QuoteAnswer = { orderId: number } & ({ status: "new"; seenPriceUsd: string } | { status: "cancelled" });
 
 function readQuoteAnswer(buttonId: string | undefined): QuoteAnswer | null {
-  const match = /^(confirm_order:|decline_order:)(\d{1,9})$/.exec(buttonId ?? "");
-  if (!match) return null;
-  return { orderId: Number(match[2]), status: match[1] === BUTTON.confirmOrder ? "new" : "cancelled" };
+  const confirm = /^confirm_order:(\d{1,9}):(\d{1,6}\.\d{2})$/.exec(buttonId ?? "");
+  if (confirm) return { orderId: Number(confirm[1]), status: "new", seenPriceUsd: confirm[2] };
+  const decline = /^decline_order:(\d{1,9})$/.exec(buttonId ?? "");
+  if (decline) return { orderId: Number(decline[1]), status: "cancelled" };
+  return null;
 }
 
 // Confirm -> the order becomes "new"; No, thanks -> "cancelled".
 // The reply depends on the status the order really has, so an old button or a Meta retry gets a true answer.
-async function answerQuote(to: Inbound, { orderId, status }: QuoteAnswer): Promise<void> {
-  const current = await OrderRepository.answerQuote(orderId, to.client.id, status);
+async function answerQuote(to: Inbound, { orderId, ...reply }: QuoteAnswer): Promise<void> {
+  const current = await OrderRepository.answerQuote(orderId, to.client.id, reply);
   if (current === null) return sendMenu(to); // not an order of this client
+
+  if (current === "quote") {
+    // They confirmed an old price: show the new one and let them decide
+    const order = await OrderRepository.findById(orderId);
+    if (!order?.priceUsd) return sendMenu(to);
+    const { body, buttons } = quoteMessage(toQuote(order, order.priceUsd));
+    return replyButtons(to, `The price has changed.\n\n${body}`, buttons);
+  }
 
   if (current === "cancelled") {
     return replyButtons(to, `Order #${orderId} is cancelled. Need anything else?`, MENU);
   }
-  if (status === "cancelled") {
+  if (reply.status === "cancelled") {
     return replyButtons(to, `Order #${orderId} is already confirmed. To change it, talk to our team.`, [TALK_TO_US]);
   }
   if (current === "new") {
@@ -214,8 +226,19 @@ async function handleMessage(message: WaInboundMessage, contacts: WaContact[]): 
   }
 }
 
-// What the quote message shows (the submit answer without quoteSent, which this message decides)
-type QuoteMessage = Omit<OrderFormQuote, "quoteSent">;
+// What the quote message shows
+type QuoteMessage = Pick<OrderFormQuote, "orderId" | "service" | "size" | "pickupArea" | "dropoffArea"> & {
+  priceUsd: string;
+};
+
+const toQuote = (order: OrderWithNames, priceUsd: string): QuoteMessage => ({
+  orderId: order.id,
+  service: order.service,
+  size: order.size,
+  pickupArea: order.pickupArea?.name ?? null,
+  dropoffArea: order.dropoffArea?.name ?? null,
+  priceUsd,
+});
 
 // "Package (S)" / "Buy & bring"
 function serviceLabel(quote: QuoteMessage): string {
@@ -223,32 +246,58 @@ function serviceLabel(quote: QuoteMessage): string {
   return quote.size ? `Package (${quote.size})` : "Package";
 }
 
-export class WhatsappService {
-  // Called after the order form is submitted: sends the price with Confirm and No, thanks buttons.
-  // Saved as "pending" before it is sent, like every message (see sendSaved).
-  // Returns false when it could not be saved or sent (the order stays saved as a quote).
-  static async sendQuote(waId: string, quote: QuoteMessage): Promise<boolean> {
-    const route = `${quote.pickupArea ?? "your pickup point"} → ${quote.dropoffArea ?? "your dropoff point"}`;
-    const body =
-      `Order #${quote.orderId}\n` +
-      `${serviceLabel(quote)}: ${route}\n` +
-      `Delivery fee: $${quote.priceUsd}\n\n` +
-      "Tap Confirm and we'll find you a rider.";
+function quoteMessage(quote: QuoteMessage): { body: string; buttons: ReplyButton[] } {
+  const route = `${quote.pickupArea ?? "your pickup point"} → ${quote.dropoffArea ?? "your dropoff point"}`;
+  const body =
+    `Order #${quote.orderId}\n` +
+    `${serviceLabel(quote)}: ${route}\n` +
+    `Delivery fee: $${quote.priceUsd}\n\n` +
+    "Tap Confirm and we'll find you a rider.";
 
-    const buttons: ReplyButton[] = [
-      { id: `${BUTTON.confirmOrder}${quote.orderId}`, title: "Confirm" },
-      { id: `${BUTTON.declineOrder}${quote.orderId}`, title: "No, thanks" },
-    ];
-    try {
-      return await sendSaved(
-        { waId, type: "interactive", intended: { body, buttons }, orderId: quote.orderId },
-        () => sendButtons(waId, body, buttons),
-      );
-    } catch (err) {
-      // Not saved, or refused by WhatsApp
-      console.error(`[WhatsappService] quote for order ${quote.orderId}:`, err);
-      return false;
-    }
+  const buttons: ReplyButton[] = [
+    { id: `${BUTTON.confirmOrder}${quote.orderId}:${quote.priceUsd}`, title: "Confirm" },
+    { id: `${BUTTON.declineOrder}${quote.orderId}`, title: "No, thanks" },
+  ];
+  return { body, buttons };
+}
+
+// Sends a message about an order that does not answer an inbound message.
+// Saved as "pending" before it is sent, like every message (see sendSaved).
+// Returns false when it could not be saved or sent: the order itself is already saved and stays as it is.
+// WhatsApp refuses it when the client has not written to us for 24 hours.
+async function notify(waId: string, orderId: number, body: string, buttons: ReplyButton[]): Promise<boolean> {
+  try {
+    return await sendSaved({ waId, type: "interactive", intended: { body, buttons }, orderId }, () =>
+      sendButtons(waId, body, buttons),
+    );
+  } catch (err) {
+    console.error(`[WhatsappService] message about order ${orderId}:`, err);
+    return false;
+  }
+}
+
+export class WhatsappService {
+  // After the order form, when the price is known: the price with Confirm and No, thanks buttons.
+  static async sendQuote(waId: string, quote: QuoteMessage): Promise<boolean> {
+    const { body, buttons } = quoteMessage(quote);
+    return notify(waId, quote.orderId, body, buttons);
+  }
+
+  // The same message, when our staff set the price of an order
+  static async sendStaffQuote(waId: string, order: OrderWithNames, priceUsd: string): Promise<boolean> {
+    return WhatsappService.sendQuote(waId, toQuote(order, priceUsd));
+  }
+
+  // After the order form, when our staff must set the price
+  static async sendPriceLater(waId: string, orderId: number): Promise<boolean> {
+    return notify(waId, orderId, `We got your order #${orderId}. Our team will send you the price here soon.`, [
+      TALK_TO_US,
+    ]);
+  }
+
+  // Our staff cancelled the order
+  static async sendCancelled(waId: string, orderId: number): Promise<boolean> {
+    return notify(waId, orderId, `Order #${orderId} was cancelled. Questions? Talk to our team.`, [TALK_TO_US]);
   }
 
   // POST /api/whatsapp/webhook  (the signature was already checked by the route)

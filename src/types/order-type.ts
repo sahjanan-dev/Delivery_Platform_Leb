@@ -26,16 +26,16 @@ import { zoneCodeSchema } from "@/types/zone-types";
 // ---------- Status ----------
 
 // Which status may come after which:
-//   quote     -> we offered a price, the client has not confirmed yet
+//   quote     -> the client has not confirmed yet. priceUsd null = our staff must set the fee first
 //   new       -> confirmed, waiting for a rider
 //   assigned  -> a rider has it. It can go to another rider (assigned again) or back to new (rider removed)
-//   picked_up -> the rider has the goods, so it can only be delivered or failed
+//   picked_up -> the rider has the goods. Staff can still give it to another rider, take it back or cancel it
 //   delivered, failed, cancelled -> finished, nothing comes after. Retrying a failed order makes a new one
 export const NEXT_STATUSES: Record<OrderStatus, readonly OrderStatus[]> = {
   quote: ["new", "cancelled"],
   new: ["assigned", "cancelled"],
   assigned: ["assigned", "new", "picked_up", "cancelled"],
-  picked_up: ["delivered", "failed"],
+  picked_up: ["assigned", "new", "delivered", "failed", "cancelled"],
   delivered: [],
   failed: [],
   cancelled: [],
@@ -110,7 +110,8 @@ const orderPlace = z
 
 // Body of POST /api/orders: staff type in an order for a client (by phone, for example).
 // The order starts as "new", because the client already agreed.
-// priceUsd not sent -> the service reads the fee in zone_prices.
+// priceUsd not sent -> the service reads the fee in zone_prices. That works only for a package between two
+// zones with a price; otherwise priceUsd is required (400 PRICE_NEEDED).
 // Same rules as the order form: a package needs a size, an errand needs items.
 export const createOrder = z
   .object({
@@ -137,7 +138,12 @@ export const createOrder = z
     path: ["items"],
   });
 
+// Body of POST /api/orders/:id/price: sets the fee of a quote and sends it to the client to confirm.
+// Sending the same price again sends the message again.
+export const setOrderPrice = z.object({ priceUsd }).strict();
+
 // Body of PATCH /api/orders/:id. The client, the service and the status are not changed here.
+// The price of a quote is not changed here either: use /price, so the client is told.
 // pickup / dropoff replace the whole place: a field left out of the new place becomes empty.
 // Moving a place does not change the price: send priceUsd too if it should change.
 // Send null to clear a field. The service refuses to clear a package's size or an errand's items.
@@ -185,13 +191,15 @@ export const changeOrderStatus = z.discriminatedUnion("status", [
     }),
 ]);
 
-// Query string: ?limit=20&offset=0&status=new&service=package&clientId=7&riderId=2&businessId=3&from=..&to=..
+// Query string: ?limit=20&offset=0&status=new&service=package&needsPrice=true&clientId=7&riderId=2&businessId=3&from=..&to=..
+// needsPrice=true -> only the quotes waiting for our staff to set the fee.
 // All filters optional. from (included) and to (not included) are about createdAt.
 // Send them with a time zone (2026-12-11T00:00:00+02:00): a date alone means midnight in UTC, not in Beirut.
 export const listOrder = paginationSchema
   .extend({
     status: z.enum(OrderStatus).optional(),
     service: z.enum(ServiceType).optional(),
+    needsPrice: z.stringbool().optional(),
     clientId: positiveId.optional(),
     riderId: positiveId.optional(),
     businessId: positiveId.optional(),
@@ -209,6 +217,7 @@ export const orderId = z.object({
 
 export type OrderPlaceInput = z.infer<typeof orderPlace>;
 export type CreateOrderInput = z.infer<typeof createOrder>;
+export type SetOrderPriceInput = z.infer<typeof setOrderPrice>;
 export type UpdateOrderInput = z.infer<typeof updateOrder>;
 export type ChangeOrderStatusInput = z.infer<typeof changeOrderStatus>;
 export type ListOrdersQuery = z.infer<typeof listOrder>;
@@ -288,3 +297,7 @@ export type OrderEventSummary = {
 export type OrderDetail = OrderWithNames & {
   events: OrderEventSummary[];
 };
+
+// POST /api/orders/:id/price and /status -> the order, and whether the client got our WhatsApp message.
+// clientTold: true = sent, false = it could not be sent (call the client), null = there was nothing to send.
+export type OrderChanged = { order: OrderWithNames; clientTold: boolean | null };

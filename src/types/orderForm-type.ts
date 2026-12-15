@@ -98,7 +98,8 @@ export type OrderFormView = {
 };
 
 // POST /api/order-forms/:token/submit -> the price we offer.
-// priceUsd is a string ("3.00"), like in zone prices.
+// priceUsd is a string ("3.00"), like in zone prices, or null when our staff must set the fee:
+// the client then gets the price later on WhatsApp.
 // quoteSent is false when the order was saved but the WhatsApp message could not be sent.
 export type OrderFormQuote = {
   orderId: number;
@@ -107,7 +108,7 @@ export type OrderFormQuote = {
   size: ParcelSize | null;
   pickupArea: string | null;
   dropoffArea: string | null;
-  priceUsd: string;
+  priceUsd: string | null;
   quoteSent: boolean;
 };
 

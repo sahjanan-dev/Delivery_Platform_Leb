@@ -111,9 +111,9 @@ function Steps({ url, form }: { url: string; form: OrderFormView }) {
   const [quote, setQuote] = useState<OrderFormQuote | null>(null);
   const [closed, setClosed] = useState<string | null>(null); // the link can't be used any more
 
-  function goTo(nextStep: number, message: string | null = null) {
+  function goTo(nextStep: number) {
     setStep(nextStep);
-    setError(message);
+    setError(null);
     window.scrollTo({ top: 0 });
   }
 
@@ -137,8 +137,6 @@ function Steps({ url, form }: { url: string; form: OrderFormView }) {
     if (result.ok) return setQuote(result.data);
     const { code, fields } = result.error;
     const message = errorText(t, code);
-    if (code === "PICKUP_OUTSIDE_ZONES") return goTo(0, message);
-    if (code === "DROPOFF_OUTSIDE_ZONES") return goTo(1, message);
     if (["NOT_FOUND", "FORM_EXPIRED", "FORM_SUBMITTED", "FORBIDDEN"].includes(code)) return setClosed(message);
     setError(fields.includes("recipientPhone") ? t.badPhone : message);
   }
@@ -151,20 +149,27 @@ function Steps({ url, form }: { url: string; form: OrderFormView }) {
 
   if (closed) return <Message t={t} text={closed} />;
   if (quote) {
+    const [title, text] = !quote.quoteSent
+      ? [`${t.order} #${quote.orderId}`, t.notSent]
+      : quote.priceUsd === null
+        ? [t.priceLaterTitle, t.priceLater]
+        : [t.sentTitle, t.sent];
     return (
       <Screen t={t}>
-        <h1 className="text-2xl font-bold">{quote.quoteSent ? t.sentTitle : `${t.order} #${quote.orderId}`}</h1>
+        <h1 className="text-2xl font-bold">{title}</h1>
         <dl className="my-5 rounded-xl border border-zinc-200 bg-white p-4">
           <div className="flex justify-between">
             <dt>{t.order}</dt>
             <dd dir="ltr">#{quote.orderId}</dd>
           </div>
-          <div className="mt-2 flex justify-between text-lg font-bold">
-            <dt>{t.fee}</dt>
-            <dd dir="ltr">${quote.priceUsd}</dd>
-          </div>
+          {quote.priceUsd !== null && (
+            <div className="mt-2 flex justify-between text-lg font-bold">
+              <dt>{t.fee}</dt>
+              <dd dir="ltr">${quote.priceUsd}</dd>
+            </div>
+          )}
         </dl>
-        <p className="text-lg">{quote.quoteSent ? t.sent : t.notSent}</p>
+        <p className="text-lg">{text}</p>
       </Screen>
     );
   }

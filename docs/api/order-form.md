@@ -97,16 +97,19 @@ the server works them out.
 ### What the server does
 
 1. Checks the token, then the body.
-2. Finds the zone of each point, and the nearest area of each point (its name is shown to the client).
-3. Reads the fee in `zone_prices`, from the pickup zone to the dropoff zone.
+2. Finds the zone of each point (none when it is outside our zones), and the nearest area of each point (its name is shown to the client).
+3. For a `package` between two zones, reads the fee in `zone_prices`. For an `errand`, a point outside our zones
+   or a trip with no price, there is no fee yet: our staff set it (see [orders.md](orders.md)).
 4. In **one transaction**:
    - marks the form as submitted, only if it is not submitted or expired yet;
-   - creates the order with status `quote` and the fee;
+   - creates the order with status `quote` and the fee (null when our staff must set it);
    - adds an order event: `fromStatus` null, `toStatus` `quote`, `actorType` `CUSTOMER`.
-5. Sends the summary on WhatsApp with two buttons: **Confirm** (id `confirm_order:<orderId>`, the order becomes
-   `new`) and **No, thanks** (id `decline_order:<orderId>`, it becomes `cancelled` with the reason `client_declined`).
+5. Sends the summary on WhatsApp with two buttons: **Confirm** (id `confirm_order:<orderId>:<price>`, the
+   order becomes `new`) and **No, thanks** (id `decline_order:<orderId>`, it becomes `cancelled` with the reason `client_declined`).
 
-If step 1, 2 or 3 fails, nothing is saved and the client can correct the form and submit again.
+   Without a fee it says instead that our team will send the price.
+
+If step 1 fails, nothing is saved and the client can correct the form and submit again.
 If two submits arrive together, one gets 201 and the other gets 410, so there is only ever one order.
 
 ### 201
@@ -128,12 +131,13 @@ If two submits arrive together, one gets 201 and the other gets 410, so there is
 |---|---|---|
 | `size` | string \| null | null when not sent |
 | `pickupArea`, `dropoffArea` | string \| null | null when no area is found |
-| `priceUsd` | string | A string, as in `/api/zone-prices` |
+| `priceUsd` | string \| null | A string, as in `/api/zone-prices`. null: our staff will set the fee |
 | `quoteSent` | boolean | `false`: the order is saved but the WhatsApp message failed |
 
 What the page shows:
 
-- `quoteSent: true`: "Go back to WhatsApp and tap Confirm."
+- `quoteSent: true` with a price: "Go back to WhatsApp and tap Confirm."
+- `quoteSent: true` without a price: "Our team will send you the price on WhatsApp soon."
 - `quoteSent: false`: "We saved your order but couldn't message you. Please write to us on WhatsApp."
 
 **Errors:** 400, 403, 404, 410, 503
@@ -150,9 +154,6 @@ Same shape as the rest of the API:
 |---|---|---|---|
 | 400 | `VALIDATION` | A field is missing or wrong (`error.details` lists them) | Mark the fields |
 | 400 | `BAD_JSON` | The body is not JSON | General error |
-| 400 | `PICKUP_OUTSIDE_ZONES` | The pickup point is in no zone | Ask to move the pickup pin |
-| 400 | `DROPOFF_OUTSIDE_ZONES` | The dropoff point is in no zone | Ask to move the dropoff pin |
-| 400 | `NO_PRICE` | No price is set between the two zones | Ask to contact us |
 | 403 | `FORBIDDEN` | The client is blocked, inactive or do-not-deliver | Ask to contact us |
 | 404 | `NOT_FOUND` | No form has this token | "This link is not valid" |
 | 410 | `FORM_EXPIRED` | The link is older than 3 hours | "Ask for a new link on WhatsApp" |

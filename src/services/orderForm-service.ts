@@ -2,10 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { OrderFormRepository } from "@/repository/orderForm-repository";
 import { OrderRepository, type OrderPlace } from "@/repository/order-repository";
 import { ZoneRepository } from "@/repository/zone-repository";
-import { ZonePriceRepository } from "@/repository/zonePrice-repository";
 import { AreaRepository } from "@/repository/area-repository";
+import { automaticPrice } from "@/services/order-service";
 import { WhatsappService } from "@/services/whatsapp-service";
-import { BadRequestException } from "@/exceptions/bad-request-exception";
 import { ForbiddenException } from "@/exceptions/forbidden-exception";
 import { GoneException } from "@/exceptions/gone-exception";
 import { NotFoundException } from "@/exceptions/not-found-exception";
@@ -49,25 +48,15 @@ async function loadOpenForm(params: unknown): Promise<OrderFormWithClient> {
   return form;
 }
 
-// Works out where a point is: the zone that contains it (needed for the price) and the nearest area
-// (its name is shown to the client; null only when there are no areas at all).
-async function locate(
-  place: OrderFormPlace,
-  side: "PICKUP" | "DROPOFF",
-): Promise<{ data: OrderPlace; areaName: string | null }> {
+// Works out where a point is: the zone that contains it (null when it is outside our zones) and the nearest
+// area (its name is shown to the client; null only when there are no areas at all).
+async function locate(place: OrderFormPlace): Promise<{ data: OrderPlace; areaName: string | null }> {
   const [zone, nearest] = await Promise.all([
     ZoneRepository.findContaining(place.lat, place.lng),
     AreaRepository.findNearest(place.lat, place.lng, 1),
   ]);
-  if (!zone) {
-    const where = side === "PICKUP" ? "pickup" : "drop-off";
-    throw new BadRequestException(
-      `We don't deliver to this ${where} point yet. Please move the pin.`,
-      `${side}_OUTSIDE_ZONES`,
-    );
-  }
   const area = nearest[0] ?? null;
-  return { data: { ...place, zone: zone.code, areaId: area?.id ?? null }, areaName: area?.name ?? null };
+  return { data: { ...place, zone: zone?.code ?? null, areaId: area?.id ?? null }, areaName: area?.name ?? null };
 }
 
 export class OrderFormService {
@@ -105,23 +94,18 @@ export class OrderFormService {
   // POST /api/order-forms/:token/submit
   // Steps 1-3 only read: if one fails nothing is saved and the client can fix the form and send it again.
   //   1. the token (404 / 410 / 403), then the body, with the rules of the form's service (400)
-  //   2. the zone and nearest area of both points (400 PICKUP_/DROPOFF_OUTSIDE_ZONES)
-  //   3. the fee from the pickup zone to the dropoff zone (400 NO_PRICE)
+  //   2. the zone and nearest area of both points
+  //   3. the fee (see automaticPrice); null when our staff must set it
   //   4. one transaction: form submitted + order "quote" + first event (410 if another submit won)
-  //   5. the quote on WhatsApp with a Confirm button (quoteSent false if it failed: the order stays)
+  //   5. on WhatsApp: the quote with a Confirm button, or "we will send you the price"
+  //      (quoteSent false if it failed: the order stays)
   static async submit(params: unknown, body: unknown): Promise<OrderFormQuote> {
     const form = await loadOpenForm(params);
     const input = submitOrderForm[form.service].parse(body);
 
-    const [pickup, dropoff] = await Promise.all([locate(input.pickup, "PICKUP"), locate(input.dropoff, "DROPOFF")]);
+    const [pickup, dropoff] = await Promise.all([locate(input.pickup), locate(input.dropoff)]);
 
-    const price = await ZonePriceRepository.findByKey({ fromZone: pickup.data.zone, toZone: dropoff.data.zone });
-    if (!price) {
-      throw new BadRequestException(
-        "We don't have a price for this trip yet. Please contact us on WhatsApp.",
-        "NO_PRICE",
-      );
-    }
+    const priceUsd = await automaticPrice(form.service, pickup.data.zone, dropoff.data.zone);
 
     const orderId = await OrderRepository.createQuote({
       orderFormId: form.id,
@@ -134,7 +118,7 @@ export class OrderFormService {
       recipientName: input.recipientName,
       recipientPhone: input.recipientPhone,
       notes: input.notes,
-      priceUsd: price.priceUsd,
+      priceUsd,
     });
     // null -> between loadOpenForm and now, another submit won or the link expired
     if (orderId === null) {
@@ -151,9 +135,12 @@ export class OrderFormService {
       size: input.size ?? null,
       pickupArea: pickup.areaName,
       dropoffArea: dropoff.areaName,
-      priceUsd: price.priceUsd,
+      priceUsd,
     };
-    const quoteSent = await WhatsappService.sendQuote(form.client.waId, quote);
+    const quoteSent =
+      priceUsd === null
+        ? await WhatsappService.sendPriceLater(form.client.waId, orderId)
+        : await WhatsappService.sendQuote(form.client.waId, { ...quote, priceUsd });
     return { ...quote, quoteSent };
   }
 }
