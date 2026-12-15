@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/app/generated/prisma/client";
-import type { ParcelSize, ServiceType } from "@/app/generated/prisma/enums";
+import type { OrderStatus, ParcelSize, ServiceType } from "@/app/generated/prisma/enums";
 import { DatabaseException } from "@/exceptions/database-exception";
 import { NotFoundException } from "@/exceptions/not-found-exception";
 import { isDatabaseDown, isPrismaError } from "@/exceptions/prisma-exception";
@@ -12,7 +12,7 @@ import { OrderFormRepository } from "@/repository/orderForm-repository";
 // riderLinkKey is a secret made here; it is never selected, so it can't leak by mistake.
 
 // One side of the order (pickup or dropoff), as the service sends it
-export type OrderPlaceData = {
+export type OrderPlace = {
   lat: number;
   lng: number;
   zone: string; // zones.code
@@ -25,12 +25,12 @@ export type OrderPlaceData = {
 };
 
 // What the service sends to create a quote from an order form
-export type OrderQuoteCreateData = {
+export type OrderQuote = {
   orderFormId: number;
   clientId: number;
   service: ServiceType;
-  pickup: OrderPlaceData;
-  dropoff: OrderPlaceData;
+  pickup: OrderPlace;
+  dropoff: OrderPlace;
   size?: ParcelSize;
   items?: string;
   recipientName?: string;
@@ -55,7 +55,7 @@ export class OrderRepository {
   // Returns the new order's id, or null when the form could not be marked (already submitted or expired):
   // then nothing is saved. Two submits at the same moment -> one gets the id, the other null.
   // P2003 -> the client or a zone/area was deleted in between
-  static async createQuoteFromForm(data: OrderQuoteCreateData): Promise<number | null> {
+  static async createQuote(data: OrderQuote): Promise<number | null> {
     const { orderFormId, pickup, dropoff, ...order } = data;
     try {
       return await prisma.$transaction(async (tx) => {
@@ -111,6 +111,48 @@ export class OrderRepository {
         throw new NotFoundException("The client, a zone or an area of this order no longer exists.");
       }
       throw databaseError(err, "save the order");
+    }
+  }
+
+  // The client answered a quote: "new" (confirmed) or "cancelled" (declined).
+  // The status is changed only if the order is theirs and still a quote. The check and the update are one
+  // query, so two taps at the same moment change it once. The change and its event are saved together.
+  // Returns the status the order has now, whether or not this call changed it (a second tap or a Meta
+  // retry finds it already changed), or null when this client has no such order.
+  static async answerQuote(
+    id: number,
+    clientId: number,
+    toStatus: Extract<OrderStatus, "new" | "cancelled">,
+  ): Promise<OrderStatus | null> {
+    const now = new Date();
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const { count } = await tx.order.updateMany({
+          where: { id, clientId, status: "quote" },
+          data: {
+            status: toStatus,
+            stepChangedAt: now,
+            ...(toStatus === "cancelled" && { cancelReason: "client_declined", finishedAt: now }),
+          },
+        });
+        if (count === 0) {
+          const order = await tx.order.findFirst({ where: { id, clientId }, select: { status: true } });
+          return order?.status ?? null;
+        }
+        await tx.orderEvent.create({
+          data: {
+            orderId: id,
+            type: toStatus === "new" ? "confirmed" : "cancelled",
+            fromStatus: "quote",
+            toStatus,
+            actorType: "CUSTOMER",
+            data: { source: "whatsapp" } satisfies Prisma.InputJsonValue,
+          },
+        });
+        return toStatus;
+      });
+    } catch (err) {
+      throw databaseError(err, "save the client's answer to the quote");
     }
   }
 }

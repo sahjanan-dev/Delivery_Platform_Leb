@@ -17,7 +17,7 @@ No login. The token in the link is the key: whoever has the link can fill in tha
 
 - The token is 32 random bytes in base64url (43 characters).
 - The database stores only its SHA-256 hash (`order_forms.token_hash`), never the token.
-- A link works **once** and expires after **2 hours**.
+- A link works **once** and expires after **3 hours**.
 - Responses are sent with `Cache-Control: no-store`.
 
 ## GET /api/order-forms/:token
@@ -103,7 +103,8 @@ the server works them out.
    - marks the form as submitted, only if it is not submitted or expired yet;
    - creates the order with status `quote` and the fee;
    - adds an order event: `fromStatus` null, `toStatus` `quote`, `actorType` `CUSTOMER`.
-5. Sends the summary on WhatsApp with a **Confirm** button (id `confirm_order:<orderId>`).
+5. Sends the summary on WhatsApp with two buttons: **Confirm** (id `confirm_order:<orderId>`, the order becomes
+   `new`) and **No, thanks** (id `decline_order:<orderId>`, it becomes `cancelled` with the reason `client_declined`).
 
 If step 1, 2 or 3 fails, nothing is saved and the client can correct the form and submit again.
 If two submits arrive together, one gets 201 and the other gets 410, so there is only ever one order.
@@ -154,7 +155,7 @@ Same shape as the rest of the API:
 | 400 | `NO_PRICE` | No price is set between the two zones | Ask to contact us |
 | 403 | `FORBIDDEN` | The client is blocked, inactive or do-not-deliver | Ask to contact us |
 | 404 | `NOT_FOUND` | No form has this token | "This link is not valid" |
-| 410 | `FORM_EXPIRED` | The link is older than 2 hours | "Ask for a new link on WhatsApp" |
+| 410 | `FORM_EXPIRED` | The link is older than 3 hours | "Ask for a new link on WhatsApp" |
 | 410 | `FORM_SUBMITTED` | The form was already sent | "You already sent this form" |
 | 503 | `DATABASE_ERROR` | The database can't be reached | Let the client try again |
 
@@ -173,4 +174,4 @@ OrderFormService.createLink(
 
 - `url` is `${APP_URL}/o/<token>` (`APP_URL` is a new variable in `.env`).
 - `language` is the client's language, or `en` when we don't know it.
-- The bot sends `url` with `sendLinkButton()`.
+- The bot sends `url` with `sendLinkButton()`. The url is never saved: `wa_messages` gets the text without it.

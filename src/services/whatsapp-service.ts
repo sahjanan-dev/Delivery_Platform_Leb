@@ -1,8 +1,12 @@
 import { ClientRepository } from "@/repository/client-repository";
 import { WaMessageRepository } from "@/repository/waMessage-repository";
 import { ConversationRepository, type ConversationSummary } from "@/repository/conversation-repository";
-import { sendButtons, sendText, type ReplyButton, type SentMessage } from "@/lib/whatsapp";
+import { OrderRepository } from "@/repository/order-repository";
+// orderForm-service imports this file too. That is fine: each uses the other only inside its functions.
+import { LINK_HOURS, OrderFormService } from "@/services/orderForm-service";
+import { sendButtons, sendLinkButton, sendText, type ReplyButton, type SentMessage } from "@/lib/whatsapp";
 import type { Prisma } from "@/app/generated/prisma/client";
+import type { ServiceType } from "@/app/generated/prisma/enums";
 import type { ClientSummary } from "@/types/client-type";
 import type { OrderFormQuote } from "@/types/orderForm-type";
 import { webhookPayload, type WaContact, type WaInboundMessage } from "@/types/whatsapp-type";
@@ -29,6 +33,7 @@ const BUTTON = {
   buyBring: "buy_bring",
   talkToUs: "talk_to_us",
   confirmOrder: "confirm_order:", // + the order id, e.g. "confirm_order:152"
+  declineOrder: "decline_order:", // + the order id
 } as const;
 
 const TALK_TO_US: ReplyButton = { id: BUTTON.talkToUs, title: "Talk to us" };
@@ -94,9 +99,52 @@ async function sendMenu(to: Inbound): Promise<void> {
   await replyButtons(to, `${name ? `Hi ${name}` : "Hi"} 👋 What can we do for you?`, MENU);
 }
 
-// Temporary: the order form (link to the map page) is not built yet.
-async function sendOrderComingSoon(to: Inbound): Promise<void> {
-  await replyButtons(to, "Ordering here is coming soon. To order now, talk to our team.", [TALK_TO_US]);
+// Sends the private link to the order page.
+// The link is a secret and the database keeps only its hash, so wa_messages gets the text without the url.
+async function sendOrderLink(to: Inbound, service: ServiceType): Promise<void> {
+  const { url } = await OrderFormService.createLink(to.client, service);
+  const body =
+    (service === "errand"
+      ? "Tell us what to buy, from where, and where to bring it."
+      : "Tell us where to pick up your package and where to deliver it.") +
+    `\n\nThe link works once, for ${LINK_HOURS} hours.`;
+  const title = "Fill in the order";
+  const intended = { body, title };
+
+  await sendSaved(
+    { waId: to.client.waId, type: "interactive", intended, replyToId: to.messageId },
+    async () => {
+      const { wamid } = await sendLinkButton(to.client.waId, body, title, url);
+      return { wamid, payload: intended };
+    },
+  );
+}
+
+// The client's answer to a quote, or null when the tapped button is not one of those.
+type QuoteAnswer = { orderId: number; status: "new" | "cancelled" };
+
+function readQuoteAnswer(buttonId: string | undefined): QuoteAnswer | null {
+  const match = /^(confirm_order:|decline_order:)(\d{1,9})$/.exec(buttonId ?? "");
+  if (!match) return null;
+  return { orderId: Number(match[2]), status: match[1] === BUTTON.confirmOrder ? "new" : "cancelled" };
+}
+
+// Confirm -> the order becomes "new"; No, thanks -> "cancelled".
+// The reply depends on the status the order really has, so an old button or a Meta retry gets a true answer.
+async function answerQuote(to: Inbound, { orderId, status }: QuoteAnswer): Promise<void> {
+  const current = await OrderRepository.answerQuote(orderId, to.client.id, status);
+  if (current === null) return sendMenu(to); // not an order of this client
+
+  if (current === "cancelled") {
+    return replyButtons(to, `Order #${orderId} is cancelled. Need anything else?`, MENU);
+  }
+  if (status === "cancelled") {
+    return replyButtons(to, `Order #${orderId} is already confirmed. To change it, talk to our team.`, [TALK_TO_US]);
+  }
+  if (current === "new") {
+    return replyText(to, `Order #${orderId} is confirmed ✅ We're finding you a rider.`);
+  }
+  return replyText(to, `Order #${orderId} is already confirmed.`);
 }
 
 // The reply goes first: if sending fails, the bot is not paused yet, so Meta's retry answers the client.
@@ -117,12 +165,20 @@ async function isWithHuman(conversation: ConversationSummary): Promise<boolean> 
 // Chooses the answer: the button the client tapped, or the menu for anything else they send.
 async function answer(to: Inbound, message: WaInboundMessage): Promise<void> {
   const conversation = await ConversationRepository.findOrCreate(to.client.id);
+  const buttonId = message.interactive?.button_reply?.id;
+
+  // Before the check below: an answer to a quote counts even while our staff is talking to the client,
+  // otherwise the client taps Confirm and the order is silently lost.
+  const quoteAnswer = readQuoteAnswer(buttonId);
+  if (quoteAnswer) return answerQuote(to, quoteAnswer);
+
   if (await isWithHuman(conversation)) return;
 
-  switch (message.interactive?.button_reply?.id) {
+  switch (buttonId) {
     case BUTTON.sendPackage:
+      return sendOrderLink(to, "package");
     case BUTTON.buyBring:
-      return sendOrderComingSoon(to);
+      return sendOrderLink(to, "errand");
     case BUTTON.talkToUs:
       return handOverToHuman(to);
     default:
@@ -168,7 +224,7 @@ function serviceLabel(quote: QuoteMessage): string {
 }
 
 export class WhatsappService {
-  // Called after the order form is submitted: sends the price with a Confirm button.
+  // Called after the order form is submitted: sends the price with Confirm and No, thanks buttons.
   // Saved as "pending" before it is sent, like every message (see sendSaved).
   // Returns false when it could not be saved or sent (the order stays saved as a quote).
   static async sendQuote(waId: string, quote: QuoteMessage): Promise<boolean> {
@@ -179,7 +235,10 @@ export class WhatsappService {
       `Delivery fee: $${quote.priceUsd}\n\n` +
       "Tap Confirm and we'll find you a rider.";
 
-    const buttons: ReplyButton[] = [{ id: `${BUTTON.confirmOrder}${quote.orderId}`, title: "Confirm" }];
+    const buttons: ReplyButton[] = [
+      { id: `${BUTTON.confirmOrder}${quote.orderId}`, title: "Confirm" },
+      { id: `${BUTTON.declineOrder}${quote.orderId}`, title: "No, thanks" },
+    ];
     try {
       return await sendSaved(
         { waId, type: "interactive", intended: { body, buttons }, orderId: quote.orderId },

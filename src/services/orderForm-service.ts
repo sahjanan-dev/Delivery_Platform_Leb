@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { OrderFormRepository } from "@/repository/orderForm-repository";
-import { OrderRepository, type OrderPlaceData } from "@/repository/order-repository";
+import { OrderRepository, type OrderPlace } from "@/repository/order-repository";
 import { ZoneRepository } from "@/repository/zone-repository";
 import { ZonePriceRepository } from "@/repository/zonePrice-repository";
 import { AreaRepository } from "@/repository/area-repository";
@@ -25,8 +25,8 @@ import {
 // Needs in .env:
 //   APP_URL -> the public address of this app, e.g. https://example.com
 
-// How long a link works
-const LINK_HOURS = 2;
+// How long a link works. The bot's message says it too.
+export const LINK_HOURS = 3;
 
 // The link holds the token, the database only its hash: someone who reads the database can't open the links.
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -54,7 +54,7 @@ async function loadOpenForm(params: unknown): Promise<OrderFormWithClient> {
 async function locate(
   place: OrderFormPlace,
   side: "PICKUP" | "DROPOFF",
-): Promise<{ data: OrderPlaceData; areaName: string | null }> {
+): Promise<{ data: OrderPlace; areaName: string | null }> {
   const [zone, nearest] = await Promise.all([
     ZoneRepository.findContaining(place.lat, place.lng),
     AreaRepository.findNearest(place.lat, place.lng, 1),
@@ -123,7 +123,7 @@ export class OrderFormService {
       );
     }
 
-    const orderId = await OrderRepository.createQuoteFromForm({
+    const orderId = await OrderRepository.createQuote({
       orderFormId: form.id,
       clientId: form.clientId,
       service: form.service,
