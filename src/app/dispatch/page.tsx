@@ -1,9 +1,10 @@
-// The order board comes here next (GET /api/orders).
+import type { Metadata } from "next";
+import { OrderBoard } from "./order-board";
+
+// /dispatch: the orders, for our staff. The layout checks who is signed in.
+
+export const metadata: Metadata = { title: "Orders" };
+
 export default function Page() {
-  return (
-    <main className="p-6">
-      <h1 className="text-2xl font-bold">Orders</h1>
-      <p className="mt-2 text-zinc-600">The order board is not built yet.</p>
-    </main>
-  );
+  return <OrderBoard />;
 }
