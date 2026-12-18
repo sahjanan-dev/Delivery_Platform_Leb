@@ -89,7 +89,7 @@ Only for a `quote` (else 409). The client gets the price on WhatsApp with **Conf
 - The rider must be active (else 409).
 - The rider's pay is copied into the order: `riderPayPercent` (their percent now) and `riderPayUsd` (that share of the
   fee, to the cent). Changing the rider's percent later never changes this order. Changing the order's fee does.
-- The answer has `riderLink`, the rider's private page for this order. **It is shown only this once.** Send it to the
+- The answer has `riderLink`, the rider's private page for this order ([rider-order.md](rider-order.md)). **It is shown only this once.** Send it to the
   rider. Lost it? Give the order to the same rider again: that makes a new link and stops the old one.
 - Giving it to another rider stops the previous rider's link. A picked up order given to another rider is
   `assigned` again: the new rider has to pick it up.

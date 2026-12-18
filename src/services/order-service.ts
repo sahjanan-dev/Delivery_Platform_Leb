@@ -264,7 +264,7 @@ export class OrderService {
         actor.userId,
       );
       if (assignmentId === null) throw changedMeanwhile(id);
-      return { order: await loadOrder(id), clientTold: null, riderLink: `${appUrl}/r/${token}` };
+      return { order: await loadOrder(id), clientTold: null, riderLink: `${appUrl.replace(/\/+$/, "")}/r/${token}` };
     }
 
     // picked_up, delivered, failed: our staff do it for the rider (when the rider calls, for example)

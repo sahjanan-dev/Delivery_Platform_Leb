@@ -164,20 +164,28 @@ export const updateOrder = z
   .strict()
   .refine(notEmpty, notEmptyMessage);
 
+// The steps a rider does on their page (/r/<token>). Our staff can do them too.
+const pickedUpStep = z.object({ status: z.literal("picked_up") }).strict();
+const deliveredStep = z
+  .object({
+    status: z.literal("delivered"),
+    collectedUsd: collectedUsd.optional(),
+    collectedLbp: lbp("collectedLbp").optional(),
+  })
+  .strict();
+const failedStep = z.object({ status: z.literal("failed"), failReason: longTextOrder }).strict();
+
+// Body of POST /api/rider-orders/:token/status
+export const riderStep = z.discriminatedUnion("status", [pickedUpStep, deliveredStep, failedStep]);
+
 // Body of POST /api/orders/:id/status: moves the order to its next status (see NEXT_STATUSES).
 // What else must be sent depends on the new status. There is no "quote": an order never goes back to it.
 export const changeOrderStatus = z.discriminatedUnion("status", [
   z.object({ status: z.literal("new") }).strict(), // confirm a quote, or take the order back from its rider
   z.object({ status: z.literal("assigned"), riderId: positiveId }).strict(),
-  z.object({ status: z.literal("picked_up") }).strict(),
-  z
-    .object({
-      status: z.literal("delivered"),
-      collectedUsd: collectedUsd.optional(),
-      collectedLbp: lbp("collectedLbp").optional(),
-    })
-    .strict(),
-  z.object({ status: z.literal("failed"), failReason: longTextOrder }).strict(),
+  pickedUpStep,
+  deliveredStep,
+  failedStep,
   z
     .object({
       status: z.literal("cancelled"),

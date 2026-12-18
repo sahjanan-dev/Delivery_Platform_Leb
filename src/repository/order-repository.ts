@@ -247,6 +247,13 @@ function databaseError(err: unknown, action: string): DatabaseException {
 const toJson = (value: object): Prisma.InputJsonValue =>
   JSON.parse(JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? v.toString() : v)));
 
+// A rider can move the order only while their link works: if our staff take the order back at the same moment,
+// the rider's tap changes nothing.
+const linkStillWorks = (by: OrderStepBy): Prisma.OrderWhereInput =>
+  by.actorType === "RIDER"
+    ? { riderId: by.actorRiderId, OrderAssigments: { some: { id: by.assignmentId, revokedAt: null } } }
+    : {};
+
 const linkMissing = () => new NotFoundException("The client, a zone or an area of this order does not exist.");
 
 const whereOf = (f: OrderFilter): Prisma.OrderWhereInput => {
@@ -588,7 +595,7 @@ export class OrderRepository {
     try {
       return await prisma.$transaction(async (tx) => {
         const { count } = await tx.order.updateMany({
-          where: { id, status: "assigned", ...(by.actorType === "RIDER" && { riderId: by.actorRiderId }) },
+          where: { id, status: "assigned", ...linkStillWorks(by) },
           data: { status: "picked_up", pickedUpAt: now, stepChangedAt: now },
         });
         if (count === 0) return false;
@@ -612,7 +619,7 @@ export class OrderRepository {
     try {
       return await prisma.$transaction(async (tx) => {
         const { count } = await tx.order.updateMany({
-          where: { id, status: "picked_up", ...(by.actorType === "RIDER" && { riderId: by.actorRiderId }) },
+          where: { id, status: "picked_up", ...linkStillWorks(by) },
           data: { status, ...fields, stepChangedAt: now, finishedAt: now },
         });
         if (count === 0) return false;
