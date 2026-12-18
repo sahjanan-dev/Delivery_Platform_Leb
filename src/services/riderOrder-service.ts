@@ -1,0 +1,90 @@
+import { OrderAssignmentRepository } from "@/repository/orderAssignment-repository";
+import { OrderRepository } from "@/repository/order-repository";
+import { hashToken } from "@/services/order-service";
+import { ConflictException } from "@/exceptions/conflict-exception";
+import { GoneException } from "@/exceptions/gone-exception";
+import { NotFoundException } from "@/exceptions/not-found-exception";
+import type { Language } from "@/app/generated/prisma/enums";
+import { NEXT_STATUSES, riderStep, type OrderPlace, type OrderWithNames } from "@/types/order-type";
+import { riderOrderToken, type AssignmentLink, type RiderOrderView, type RiderPlace } from "@/types/riderOrder-type";
+
+// Loads the assignment behind a link, or throws when the rider can't use it any more:
+//   404 -> no link has this token
+//   410 ORDER_FINISHED -> the order was delivered or failed
+//   410 LINK_STOPPED   -> cancelled, taken back, given to another rider, replaced by a new link, or expired
+async function loadLink(params: unknown): Promise<AssignmentLink> {
+  const { token } = riderOrderToken.parse(params);
+  const link = await OrderAssignmentRepository.findByTokenHash(hashToken(token));
+  if (!link) throw new NotFoundException("This link is not valid.");
+  if (link.revokedReason === "FINISHED") throw new GoneException("This order is finished.", "ORDER_FINISHED");
+  if (link.revokedAt || (link.expiresAt && link.expiresAt <= new Date())) {
+    throw new GoneException("This link does not work any more.", "LINK_STOPPED");
+  }
+  return link;
+}
+
+async function loadOrder(id: number): Promise<OrderWithNames> {
+  const order = await OrderRepository.findById(id);
+  if (!order) throw new NotFoundException("This order does not exist.");
+  return order;
+}
+
+// Fields are named one by one, so a new column of orders never reaches the rider by mistake
+const toPlace = (place: OrderPlace, area: { name: string } | null): RiderPlace => ({
+  lat: place.lat,
+  lng: place.lng,
+  zone: place.zone,
+  areaName: area?.name ?? null,
+  building: place.building,
+  floor: place.floor,
+  apartment: place.apartment,
+  landmark: place.landmark,
+  details: place.details,
+});
+
+const toView = (order: OrderWithNames, language: Language): RiderOrderView => ({
+  orderId: order.id,
+  language,
+  status: order.status,
+  service: order.service,
+  pickup: toPlace(order.pickup, order.pickupArea),
+  dropoff: toPlace(order.dropoff, order.dropoffArea),
+  size: order.size,
+  items: order.items,
+  notes: order.notes,
+  clientName: order.client ? (order.client.name ?? order.client.profileName) : null,
+  clientPhone: order.client?.waId ?? null,
+  recipientName: order.recipientName,
+  recipientPhone: order.recipientPhone,
+  priceUsd: order.priceUsd,
+  codUsd: order.codUsd,
+  codLbp: order.codLbp,
+});
+
+export class RiderOrderService {
+  // GET /api/rider-orders/:token
+  static async getByToken(params: unknown): Promise<RiderOrderView> {
+    const link = await loadLink(params);
+    return toView(await loadOrder(link.orderId), link.rider.language);
+  }
+
+  // POST /api/rider-orders/:token/status
+  // assigned -> picked_up -> delivered or failed. The last two stop the link.
+  static async changeStatus(params: unknown, body: unknown): Promise<RiderOrderView> {
+    const link = await loadLink(params);
+    const input = riderStep.parse(body);
+    const order = await loadOrder(link.orderId);
+    if (!NEXT_STATUSES[order.status].includes(input.status)) {
+      throw new ConflictException(`This order is "${order.status}", so it can't become "${input.status}".`);
+    }
+
+    const by = { actorType: "RIDER", actorRiderId: link.riderId, assignmentId: link.id } as const;
+    const done =
+      input.status === "picked_up"
+        ? await OrderRepository.markPickedUp(order.id, by)
+        : await OrderRepository.finish(order.id, input, by);
+    // Our staff changed the order meanwhile, or the rider tapped twice
+    if (!done) throw new ConflictException("This order was changed meanwhile. Load it again.");
+    return toView(await loadOrder(order.id), link.rider.language);
+  }
+}

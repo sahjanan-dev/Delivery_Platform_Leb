@@ -1,7 +1,9 @@
+import { createHash, randomBytes } from "node:crypto";
 import { AddressRepository } from "@/repository/address-repository";
 import { AreaRepository } from "@/repository/area-repository";
 import { ClientRepository } from "@/repository/client-repository";
 import { OrderRepository, type OrderPlace } from "@/repository/order-repository";
+import { RiderRepository } from "@/repository/rider-repository";
 import { ZoneRepository } from "@/repository/zone-repository";
 import { ZonePriceRepository } from "@/repository/zonePrice-repository";
 // whatsapp-service reaches this file through orderForm-service. That is fine: each uses the other only
@@ -33,6 +35,17 @@ const notFound = (id: number) => new NotFoundException(`No order found with the 
 // Someone changed the order between our read and our write
 const changedMeanwhile = (id: number) =>
   new ConflictException(`Order ${id} was changed by someone else meanwhile. Load it again and retry.`);
+
+// The rider's link holds the token, the database only its hash: someone who reads the database can't open the links
+export const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
+
+// The rider's share of the fee, rounded to the cent: 3.00 at 80% -> "2.40". null when the order has no price yet.
+// Worked out in cents so no float rounding shows up (0.1 + 0.2).
+function riderShare(priceUsd: string | null, percent: number): string | null {
+  if (priceUsd === null) return null;
+  const cents = Math.round(Number(priceUsd) * 100);
+  return (Math.round((cents * percent) / 100) / 100).toFixed(2);
+}
 
 async function loadOrder(id: number): Promise<OrderWithNames> {
   const order = await OrderRepository.findById(id);
@@ -99,7 +112,6 @@ async function markAddressesUsed(...places: (OrderPlace | undefined)[]): Promise
 
 // Every method takes raw input (unknown) and validates it with Zod .parse().
 // A ZodError becomes a 400 in handleError().
-// The steps that need a rider (assigned, picked_up, delivered, failed) come with the rider module.
 export class OrderService {
   // GET /api/orders?limit=20&offset=0&status=new&needsPrice=true
   static async list(query: unknown): Promise<Paginated<OrderWithNames>> {
@@ -167,7 +179,12 @@ export class OrderService {
       ...(pickup && { pickup: await resolvePlace(pickup, order.clientId) }),
       ...(dropoff && { dropoff: await resolvePlace(dropoff, order.clientId) }),
     };
-    if (!(await OrderRepository.update(id, order.status, { ...fields, ...places }, actor.userId))) {
+    // A new fee changes the rider's share too, at the percent copied when the order was given to them
+    const riderPay =
+      fields.priceUsd !== undefined && order.riderPayPercent !== null
+        ? { riderPayUsd: riderShare(fields.priceUsd, order.riderPayPercent) }
+        : {};
+    if (!(await OrderRepository.update(id, order.status, { ...fields, ...riderPay, ...places }, actor.userId))) {
       throw changedMeanwhile(id);
     }
     await markAddressesUsed(places.pickup, places.dropoff);
@@ -191,8 +208,12 @@ export class OrderService {
   }
 
   // POST /api/orders/:id/status
-  //   new       -> confirms a quote for the client (they said yes by phone)
+  //   new       -> confirms a quote for the client (they said yes by phone),
+  //                or takes an assigned / picked up order back from its rider
+  //   assigned  -> gives the order to a rider (or another one) and returns the rider's new link
+  //   picked_up, delivered, failed -> our staff do the rider's step for them
   //   cancelled -> cancels any open order, and tells the client
+  // The client is not told about the rider's steps yet: that comes once WhatsApp is tested for real.
   static async changeStatus(params: unknown, body: unknown, actor: StaffActor): Promise<OrderChanged> {
     const { id } = orderId.parse(params);
     const input = changeOrderStatus.parse(body);
@@ -217,6 +238,42 @@ export class OrderService {
       return { order: await loadOrder(id), clientTold: null };
     }
 
-    throw new BadRequestException("The steps that need a rider are not available yet.", "NOT_AVAILABLE_YET");
+    if (input.status === "new") {
+      // assigned or picked_up -> back to new: taken back from the rider
+      if (!(await OrderRepository.unassign(id, order.status, actor.userId))) throw changedMeanwhile(id);
+      return { order: await loadOrder(id), clientTold: null };
+    }
+
+    if (input.status === "assigned") {
+      const rider = await RiderRepository.findById(input.riderId);
+      if (!rider) throw new NotFoundException(`No rider found with the id ${input.riderId}.`);
+      if (!rider.active) throw new ConflictException(`${rider.name} is stopped (not active), so they can't get orders.`);
+
+      const appUrl = process.env.APP_URL;
+      if (!appUrl) throw new Error("APP_URL is not set in .env");
+      const token = randomBytes(32).toString("base64url");
+      const assignmentId = await OrderRepository.assignRider(
+        id,
+        order.status,
+        {
+          riderId: rider.id,
+          riderPayPercent: rider.payPercent,
+          riderPayUsd: riderShare(order.priceUsd, rider.payPercent),
+          tokenHash: hashToken(token),
+        },
+        actor.userId,
+      );
+      if (assignmentId === null) throw changedMeanwhile(id);
+      return { order: await loadOrder(id), clientTold: null, riderLink: `${appUrl.replace(/\/+$/, "")}/r/${token}` };
+    }
+
+    // picked_up, delivered, failed: our staff do it for the rider (when the rider calls, for example)
+    const by = { actorType: "USER", actorUserId: actor.userId } as const;
+    const done =
+      input.status === "picked_up"
+        ? await OrderRepository.markPickedUp(id, by)
+        : await OrderRepository.finish(id, input, by);
+    if (!done) throw changedMeanwhile(id);
+    return { order: await loadOrder(id), clientTold: null };
   }
 }
