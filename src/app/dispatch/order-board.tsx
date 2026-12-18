@@ -33,6 +33,8 @@ const TABS = [
     empty: "No client has a price to confirm.",
   },
   { key: "new", label: "Needs a rider", query: "status=new", empty: "No order is waiting for a rider." },
+  { key: "assigned", label: "Assigned", query: "status=assigned", empty: "No rider is on the way to a pickup." },
+  { key: "picked_up", label: "Picked up", query: "status=picked_up", empty: "No rider is carrying an order." },
   { key: "all", label: "All", query: "", empty: "There are no orders yet." },
 ] as const;
 type Tab = (typeof TABS)[number];
@@ -191,6 +193,12 @@ function OrderCard({ order, chosen, onChoose }: { order: Order; chosen: boolean;
       <span className="mt-1 flex justify-between gap-2 text-sm text-zinc-600">
         <span>
           {serviceWords(order)} · {timeWords(order.createdAt)}
+          {order.rider && (
+            <>
+              {" "}
+              · <bdi>{order.rider.name}</bdi>
+            </>
+          )}
         </span>
         <span className="font-medium text-zinc-900">{order.priceUsd === null ? "No price" : `$${order.priceUsd}`}</span>
       </span>
