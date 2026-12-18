@@ -37,15 +37,16 @@ export function verifyChallenge(params: URLSearchParams): string | null {
 
 export type SentMessage = { wamid: string; payload: Record<string, unknown> };
 
-// Sends a plain text message. Free-form text is only allowed within 24 hours of the
-// client's last message, which is always the case when we answer one.
-export async function sendText(to: string, body: string): Promise<SentMessage> {
+// Every message we send goes through here. `message` is the part that changes with the kind of
+// message (type + its content); the address, the token and the error handling are the same for all.
+// Free-form messages are only allowed within 24 hours of the client's last message,
+// which is always the case when we answer one.
+async function send(to: string, message: Record<string, unknown>): Promise<SentMessage> {
   const payload = {
     messaging_product: "whatsapp",
     recipient_type: "individual",
     to,
-    type: "text",
-    text: { body },
+    ...message,
   };
   const res = await fetch(
     `https://graph.facebook.com/${API_VERSION}/${requireEnv("WHATSAPP_PHONE_NUMBER_ID")}/messages`,
@@ -63,4 +64,42 @@ export async function sendText(to: string, body: string): Promise<SentMessage> {
     throw new Error(`WhatsApp send failed (${res.status}): ${JSON.stringify(data)}`);
   }
   return { wamid: data.messages[0].id, payload };
+}
+
+// Sends a plain text message.
+export async function sendText(to: string, body: string): Promise<SentMessage> {
+  return send(to, { type: "text", text: { body } });
+}
+
+// id    -> comes back in the webhook when the client taps the button (never shown to the client)
+// title -> what the client sees: 20 characters at most
+export type ReplyButton = { id: string; title: string };
+
+// Sends a text with 1 to 3 buttons under it (WhatsApp's limit). Example:
+//   sendButtons(waId, "What can we do for you?", [{ id: "send_package", title: "Send a package" }])
+export async function sendButtons(to: string, body: string, buttons: ReplyButton[]): Promise<SentMessage> {
+  if (buttons.length < 1 || buttons.length > 3) {
+    throw new Error(`WhatsApp allows 1 to 3 buttons, got ${buttons.length}`);
+  }
+  return send(to, {
+    type: "interactive",
+    interactive: {
+      type: "button",
+      body: { text: body },
+      action: { buttons: buttons.map(({ id, title }) => ({ type: "reply", reply: { id, title } })) },
+    },
+  });
+}
+
+// Sends a text with one button that opens a web page (title: 20 characters at most).
+// WhatsApp does not tell us when the client taps it: the page itself must call our server.
+export async function sendLinkButton(to: string, body: string, title: string, url: string): Promise<SentMessage> {
+  return send(to, {
+    type: "interactive",
+    interactive: {
+      type: "cta_url",
+      body: { text: body },
+      action: { name: "cta_url", parameters: { display_text: title, url } },
+    },
+  });
 }
