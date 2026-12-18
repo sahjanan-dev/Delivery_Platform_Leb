@@ -8,7 +8,8 @@ import {
   PaymentMethod,
   type PhoneKind,
 } from "@/app/generated/prisma/enums";
-import { notEmpty, notEmptyMessage, paginationSchema } from "@/types/common";
+import { normalizePhone } from "@/lib/phone";
+import { notEmpty, notEmptyMessage, paginationSchema, phoneSchema } from "@/types/common";
 
 // A Client is a person who orders deliveries, usually reached on WhatsApp:
 //   id                 -> autoincrement Int
@@ -26,12 +27,6 @@ import { notEmpty, notEmptyMessage, paginationSchema } from "@/types/common";
 
 // ---------- Reusable field rules ----------
 
-// WhatsApp ids are digits only, country code first ("96170123456")
-const phoneSchema = z
-  .string()
-  .trim()
-  .regex(/^\d{6,20}$/, "waId must be 6 to 20 digits, country code first, no + or spaces");
-
 const nameClient = z.string().trim().min(1).max(120);
 const titleClient = z.string().trim().min(1).max(20); // "Mr", "Mrs", "Dr"
 const notesClient = z.string().trim().min(1).max(1000);
@@ -41,6 +36,8 @@ const positiveId = z.coerce.number().int().positive();
 
 export const createClient = z
   .object({
+    // Saved the way WhatsApp writes it: "03 123 456" and "+961 3 123 456" both become "9613123456",
+    // so the same person can't be added twice. A foreign number needs its + and country code.
     waId: phoneSchema,
     name: nameClient.nullable().optional(),
     profileName: nameClient.nullable().optional(),
@@ -96,8 +93,17 @@ export const clientId = z.object({
 });
 
 // Route params: /api/clients/by-wa/:waId
+// Any way of writing the number finds the client. A saved foreign waId has no +, so when the number is not
+// a Lebanese one it is read again as a foreign one ("33612345678" -> "+33612345678").
 export const clientWaId = z.object({
-  waId: phoneSchema,
+  waId: z.string().transform((v, ctx) => {
+    const waId = normalizePhone(v) ?? normalizePhone(`+${v.trim()}`);
+    if (!waId) {
+      ctx.addIssue({ code: "custom", message: "Invalid phone number." });
+      return z.NEVER;
+    }
+    return waId;
+  }),
 });
 
 // ---------- Types ----------
