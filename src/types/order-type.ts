@@ -300,4 +300,6 @@ export type OrderDetail = OrderWithNames & {
 
 // POST /api/orders/:id/price and /status -> the order, and whether the client got our WhatsApp message.
 // clientTold: true = sent, false = it could not be sent (call the client), null = there was nothing to send.
-export type OrderChanged = { order: OrderWithNames; clientTold: boolean | null };
+// riderLink: only when the order was just given to a rider. It is the rider's private page for this order
+// (/r/<token>). It is shown this once and can't be read again: give the order to the same rider again for a new one.
+export type OrderChanged = { order: OrderWithNames; clientTold: boolean | null; riderLink?: string };

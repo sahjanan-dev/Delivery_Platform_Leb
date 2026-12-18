@@ -59,9 +59,29 @@ export type OrderUpdate = {
   recipientPhone?: string | null;
   notes?: string | null;
   priceUsd?: string;
+  riderPayUsd?: string | null; // follows priceUsd when the order already has a rider
   codUsd?: string | null;
   codLbp?: bigint | null;
 };
+
+// Who moved the order: one of our staff (dashboard) or the rider (their private link).
+// assignmentId ties the history line to the link the rider used.
+export type OrderStepBy =
+  | { actorType: "USER"; actorUserId: string }
+  | { actorType: "RIDER"; actorRiderId: number; assignmentId: number };
+
+// What the service sends to give an order to a rider
+export type OrderAssign = {
+  riderId: number;
+  riderPayPercent: number; // the rider's share now, copied so later changes don't touch this order
+  riderPayUsd: string | null; // "2.40", null when the order has no price yet
+  tokenHash: string; // SHA-256 of the rider's link token
+};
+
+// The end of a delivery
+export type OrderFinish =
+  | { status: "delivered"; collectedUsd?: string; collectedLbp?: bigint }
+  | { status: "failed"; failReason: string };
 
 export type OrderFilter = {
   status?: OrderStatus;
@@ -222,6 +242,10 @@ function databaseError(err: unknown, action: string): DatabaseException {
   }
   return new DatabaseException(`Something went wrong while trying to ${action}. Please try again.`);
 }
+
+// order_events.data is JSON, which has no BigInt: pounds are saved as strings ("900000")
+const toJson = (value: object): Prisma.InputJsonValue =>
+  JSON.parse(JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? v.toString() : v)));
 
 const linkMissing = () => new NotFoundException("The client, a zone or an area of this order does not exist.");
 
@@ -461,6 +485,160 @@ export class OrderRepository {
       });
     } catch (err) {
       throw databaseError(err, "cancel the order");
+    }
+  }
+
+  // Gives the order to a rider, in ONE transaction:
+  //   1. the order becomes "assigned" with the rider and their pay (pickedUpAt is cleared: when an order that
+  //      was picked up goes to another rider, the new one still has to pick it up)
+  //   2. the links of the previous riders stop working (assignments revoked, "REASSIGNED")
+  //   3. a new link is made for this rider
+  //   4. one line of history, tied to the new link
+  // Giving it again to the same rider makes a new link: use it when the rider lost the old one.
+  // Returns the new assignment's id, or null when the order is no longer in fromStatus (nothing saved).
+  // P2003 -> the rider was deleted in between
+  static async assignRider(
+    id: number,
+    fromStatus: OrderStatus,
+    data: OrderAssign,
+    userId: string,
+  ): Promise<number | null> {
+    const now = new Date();
+    const { tokenHash, ...rider } = data;
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const { count } = await tx.order.updateMany({
+          where: { id, status: fromStatus },
+          data: { status: "assigned", ...rider, assignedAt: now, pickedUpAt: null, stepChangedAt: now },
+        });
+        if (count === 0) return null;
+        await tx.orderAssignment.updateMany({
+          where: { orderId: id, revokedAt: null },
+          data: { revokedAt: now, revokedById: userId, revokedReason: "REASSIGNED" },
+        });
+        const assignment = await tx.orderAssignment.create({
+          data: { orderId: id, riderId: data.riderId, tokenHash, assignedAt: now, assignedById: userId },
+          select: { id: true },
+        });
+        await tx.orderEvent.create({
+          data: {
+            orderId: id,
+            assignmentId: assignment.id,
+            type: "assigned",
+            fromStatus,
+            toStatus: "assigned",
+            actorType: "USER",
+            actorUserId: userId,
+            data: { riderId: data.riderId },
+          },
+        });
+        return assignment.id;
+      });
+    } catch (err) {
+      if (isPrismaError(err, "P2003")) throw new NotFoundException(`No rider found with the id ${data.riderId}.`);
+      throw databaseError(err, "give the order to the rider");
+    }
+  }
+
+  // Takes the order back from its rider: it is "new" again, waiting for a rider, and the rider's link stops working.
+  // false -> the order is no longer in fromStatus
+  static async unassign(id: number, fromStatus: OrderStatus, userId: string): Promise<boolean> {
+    const now = new Date();
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const { count } = await tx.order.updateMany({
+          where: { id, status: fromStatus },
+          data: {
+            status: "new",
+            riderId: null,
+            riderPayPercent: null,
+            riderPayUsd: null,
+            assignedAt: null,
+            pickedUpAt: null,
+            stepChangedAt: now,
+          },
+        });
+        if (count === 0) return false;
+        await tx.orderAssignment.updateMany({
+          where: { orderId: id, revokedAt: null },
+          data: { revokedAt: now, revokedById: userId, revokedReason: "UNASSIGNED" },
+        });
+        await tx.orderEvent.create({
+          data: {
+            orderId: id,
+            type: "unassigned",
+            fromStatus,
+            toStatus: "new",
+            actorType: "USER",
+            actorUserId: userId,
+          },
+        });
+        return true;
+      });
+    } catch (err) {
+      throw databaseError(err, "take the order back from the rider");
+    }
+  }
+
+  // The rider has the goods. Done by the rider on their link, or by our staff when the rider calls.
+  // false -> the order is not "assigned" any more
+  static async markPickedUp(id: number, by: OrderStepBy): Promise<boolean> {
+    const now = new Date();
+    const { assignmentId, ...actor } = by.actorType === "RIDER" ? by : { ...by, assignmentId: undefined };
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const { count } = await tx.order.updateMany({
+          where: { id, status: "assigned", ...(by.actorType === "RIDER" && { riderId: by.actorRiderId }) },
+          data: { status: "picked_up", pickedUpAt: now, stepChangedAt: now },
+        });
+        if (count === 0) return false;
+        await tx.orderEvent.create({
+          data: { orderId: id, assignmentId, type: "picked_up", fromStatus: "assigned", toStatus: "picked_up", ...actor },
+        });
+        return true;
+      });
+    } catch (err) {
+      throw databaseError(err, "mark the order as picked up");
+    }
+  }
+
+  // Ends the delivery: "delivered" (with the cash collected) or "failed" (with why).
+  // The rider's link stops working once the order is finished: the assignment is revoked ("FINISHED").
+  // false -> the order is not "picked_up" any more
+  static async finish(id: number, data: OrderFinish, by: OrderStepBy): Promise<boolean> {
+    const now = new Date();
+    const { status, ...fields } = data;
+    const { assignmentId, ...actor } = by.actorType === "RIDER" ? by : { ...by, assignmentId: undefined };
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const { count } = await tx.order.updateMany({
+          where: { id, status: "picked_up", ...(by.actorType === "RIDER" && { riderId: by.actorRiderId }) },
+          data: { status, ...fields, stepChangedAt: now, finishedAt: now },
+        });
+        if (count === 0) return false;
+        await tx.orderAssignment.updateMany({
+          where: { orderId: id, revokedAt: null },
+          data: {
+            revokedAt: now,
+            revokedById: by.actorType === "USER" ? by.actorUserId : null,
+            revokedReason: "FINISHED",
+          },
+        });
+        await tx.orderEvent.create({
+          data: {
+            orderId: id,
+            assignmentId,
+            type: status,
+            fromStatus: "picked_up",
+            toStatus: status,
+            ...actor,
+            data: toJson(fields),
+          },
+        });
+        return true;
+      });
+    } catch (err) {
+      throw databaseError(err, `mark the order as ${status}`);
     }
   }
 
