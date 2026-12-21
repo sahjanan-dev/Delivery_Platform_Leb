@@ -20,6 +20,7 @@ export class UserRoute {
   // GET /api/users?limit=20&offset=0
   static async list(req: Request): Promise<Response> {
     try {
+      await requireAdmin(req);
       const query = Object.fromEntries(new URL(req.url).searchParams);
       return json(await UserService.list(query));
     } catch (err) {
@@ -30,6 +31,7 @@ export class UserRoute {
   // POST /api/users
   static async create(req: Request): Promise<Response> {
     try {
+      await requireAdmin(req); // the body sets the role: anyone else could create an ADMIN
       return json(await UserService.createUser(await req.json()), 201);
     } catch (err) {
       return handleError(err);
@@ -37,8 +39,9 @@ export class UserRoute {
   }
 
   // GET /api/users/:id
-  static async getById(_req: Request, { params }: Ctx): Promise<Response> {
+  static async getById(req: Request, { params }: Ctx): Promise<Response> {
     try {
+      await requireAdmin(req);
       return json(await UserService.getById(await params));
     } catch (err) {
       return handleError(err);
@@ -48,6 +51,7 @@ export class UserRoute {
   // PATCH /api/users/:id
   static async update(req: Request, { params }: Ctx): Promise<Response> {
     try {
+      await requireAdmin(req); // the body can change the role
       return json(await UserService.update(await params, await req.json()));
     } catch (err) {
       return handleError(err);
@@ -55,9 +59,9 @@ export class UserRoute {
   }
 
   // DELETE /api/users/:id (soft delete)
-  static async delete(_req: Request, { params }: Ctx): Promise<Response> {
+  static async delete(req: Request, { params }: Ctx): Promise<Response> {
     try {
-      await requireAdmin(_req); // only admins can delete users
+      await requireAdmin(req);
       return json(await UserService.delete(await params));
     } catch (err) {
       return handleError(err);

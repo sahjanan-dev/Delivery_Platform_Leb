@@ -25,6 +25,13 @@ const message = z
     from: z.string(), // the sender's wa_id
     type: z.string(), // text, image, location, interactive, ...
     text: z.object({ body: z.string() }).loose().optional(),
+    // Sent when the client taps one of our reply buttons. id is the one we gave to sendButtons().
+    interactive: z
+      .object({
+        button_reply: z.object({ id: z.string(), title: z.string() }).loose().optional(),
+      })
+      .loose()
+      .optional(),
   })
   .loose();
 

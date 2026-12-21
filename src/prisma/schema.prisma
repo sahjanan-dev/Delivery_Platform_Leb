@@ -620,7 +620,13 @@ model WaMessage {
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   processedAt DateTime? @map("processed_at") @db.Timestamptz(6)
 
-  order Order? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  // On our reply: the inbound message it answers (wa_messages.id). Unique, so a message gets at most
+  // one reply even when Meta retries the webhook. The reply is saved as "pending" before it is sent.
+  replyToId Int? @unique @map("reply_to_id")
+
+  order   Order?     @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  replyTo WaMessage? @relation("WaMessageReply", fields: [replyToId], references: [id], onDelete: SetNull)
+  reply   WaMessage? @relation("WaMessageReply")
   @@index([waId, createdAt], map: "wa_messages_wa_id_idx")
   @@map("wa_messages")
   @@index([orderId])
