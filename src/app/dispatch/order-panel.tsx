@@ -16,6 +16,7 @@ import {
   type Order,
   type OrderWithHistory,
   type Rider,
+  type RiderLink,
 } from "./orders-api";
 import type { Paginated } from "@/types/common";
 
@@ -40,14 +41,19 @@ export function OrderPanel({ id, version, onClose, onChanged }: Props) {
   const [sending, setSending] = useState(false);
   // The rider's link is in the answer only once, so it stays here until the next change.
   // Every later change (another rider, taken back, delivered) stops it, so it is hidden then.
-  const [riderLink, setRiderLink] = useState<string | null>(null);
+  // It is kept with the rider it was made for, and the box shows that rider, never the order's current one:
+  // the order on screen is reloaded later, and may still name the previous rider until then.
+  const [riderLink, setRiderLink] = useState<RiderLink | null>(null);
 
   // Sends a change, says what happened, and loads everything again: also after a refusal, because it often
   // means that the client or a colleague changed the order first.
-  async function change(path: "price" | "status", body: object, done: string) {
+  // A status change carries the order as shown here (seen): the server refuses it (409) if it changed since,
+  // so a board left open can't undo what a colleague did.
+  async function change(path: ChangePath, body: object, done: string) {
     setNotice(null);
     setSending(true);
-    const result = await callApi<Changed>(`/api/orders/${id}/${path}`, body);
+    const seen = order && { status: order.status, riderId: order.riderId, priceUsd: order.priceUsd };
+    const result = await callApi<Changed>(`/api/orders/${id}/${path}`, path === "price" ? body : { ...body, seen });
     setSending(false);
     if (result.ok) setRiderLink(result.data.riderLink ?? null);
     if (!result.ok) setNotice({ tone: "bad", text: result.error.message });
@@ -79,7 +85,7 @@ export function OrderPanel({ id, version, onClose, onChanged }: Props) {
           {notice.text}
         </p>
       )}
-      {riderLink && order?.rider && <RiderLink link={riderLink} orderId={id} rider={order.rider} />}
+      {riderLink && <RiderLinkBox link={riderLink} orderId={id} />}
       {!order && !error && <p className="text-zinc-600">Loading…</p>}
 
       {order && (
@@ -121,8 +127,7 @@ function Details({ order }: { order: Order }) {
         </Row>
       )}
       {order.notes && <Row label="Notes">{order.notes}</Row>}
-      {order.codUsd && <Row label="Cash to collect">${order.codUsd}</Row>}
-      {order.codLbp && <Row label="Cash to collect">{Number(order.codLbp).toLocaleString("en-US")} LBP</Row>}
+      <Cash order={order} />
       {order.rider && (
         <Row label="Rider">
           <bdi>{order.rider.name}</bdi>
@@ -137,6 +142,53 @@ function Details({ order }: { order: Order }) {
         </Row>
       )}
     </dl>
+  );
+}
+
+// Cash on delivery, one line per currency: what the rider had to collect and, once delivered, what they
+// collected. When the two differ the line is marked, in words and not only in colour, so staff can't miss it
+// (the rider had to take $20 and entered $15). An empty amount at delivery means nothing was collected.
+const CURRENCIES = [
+  { due: "codUsd", got: "collectedUsd", unit: 100, words: (cents: bigint) => `$${(Number(cents) / 100).toFixed(2)}` },
+  { due: "codLbp", got: "collectedLbp", unit: 1, words: (lbp: bigint) => `${lbp.toLocaleString("en-US")} LBP` },
+] as const;
+
+// "20.50" -> 2050n cents for dollars, "900000" -> 900000n for pounds: whole numbers, so no float rounding
+const toWhole = (amount: string | null, unit: number): bigint =>
+  amount === null ? 0n : unit === 1 ? BigInt(amount) : BigInt(Math.round(Number(amount) * unit));
+
+function Cash({ order }: { order: Order }) {
+  const delivered = order.status === "delivered";
+  const lines = CURRENCIES.flatMap(({ due, got, unit, words }) => {
+    if (order[due] === null && (!delivered || order[got] === null)) return [];
+    const dueAmount = toWhole(order[due], unit);
+    const gotAmount = toWhole(order[got], unit);
+    // Only a delivered order has what was collected
+    const gap = delivered ? gotAmount - dueAmount : 0n;
+    return [{ key: due, due: words(dueAmount), got: delivered ? words(gotAmount) : null, gap, words }];
+  });
+  if (lines.length === 0) return null;
+
+  return (
+    <Row label="Cash">
+      {lines.map((line) => (
+        <span key={line.key} className={line.gap === 0n ? "block" : "-mx-1 block rounded bg-amber-100 px-1 text-amber-950"}>
+          To collect <span className="font-medium">{line.due}</span>
+          {line.got !== null && (
+            <>
+              {" · collected "}
+              <span className="font-medium">{line.got}</span>
+            </>
+          )}
+          {line.gap !== 0n && (
+            <span className="font-bold">
+              {" · "}
+              {line.words(line.gap < 0n ? -line.gap : line.gap)} {line.gap < 0n ? "less" : "more"}
+            </span>
+          )}
+        </span>
+      ))}
+    </Row>
   );
 }
 
@@ -197,13 +249,14 @@ function Place({ order, side }: { order: Order; side: "pickup" | "dropoff" }) {
 // ---------- Rider link ----------
 
 // Shown once, right after the order is given to a rider: our staff send it to the rider.
-function RiderLink({ link, orderId, rider }: { link: string; orderId: number; rider: { name: string; phone: string } }) {
+// The name, the WhatsApp button and the link all come from the same answer, so they always match.
+function RiderLinkBox({ link: { url, rider }, orderId }: { link: RiderLink; orderId: number }) {
   const [copied, setCopied] = useState(false);
-  const message = `Order #${orderId}: ${link}`;
+  const message = `Order #${orderId}: ${url}`;
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(link);
+      await navigator.clipboard.writeText(url);
       setCopied(true);
     } catch {
       setCopied(false); // the browser refused (a page that is not https): the link can still be selected by hand
@@ -218,7 +271,7 @@ function RiderLink({ link, orderId, rider }: { link: string; orderId: number; ri
       </p>
       <input
         readOnly
-        value={link}
+        value={url}
         dir="ltr"
         aria-label="Rider's link"
         onFocus={(e) => e.target.select()}
@@ -243,10 +296,12 @@ function RiderLink({ link, orderId, rider }: { link: string; orderId: number; ri
 
 // ---------- Actions ----------
 
+type ChangePath = "price" | "status" | "take-back";
+
 type ActionsProps = {
   order: Order;
   sending: boolean;
-  change: (path: "price" | "status", body: object, done: string) => Promise<void>;
+  change: (path: ChangePath, body: object, done: string) => Promise<void>;
 };
 
 // Which form is open under the buttons (null = only the buttons)
@@ -338,7 +393,7 @@ function Actions({ order, sending, change }: ActionsProps) {
               <button
                 type="button"
                 disabled={sending}
-                onClick={() => change("status", { status: "new" }, "Taken back from the rider. Their link stopped.")}
+                onClick={() => change("take-back", {}, "Taken back from the rider. Their link stopped.")}
                 className={SECONDARY}
               >
                 Take back from rider
@@ -568,6 +623,19 @@ const EVENTS: Record<string, string> = {
   failed: "Failed",
 };
 const ACTORS = { USER: "our staff", CUSTOMER: "the client", RIDER: "the rider", SYSTEM: "the system" };
+// Said after the name, so staff know if it was one of them or a rider
+const ROLES = { USER: "staff", RIDER: "rider" } as const;
+
+// "Sara (staff)", "Ali (rider)". Without a name (the client, the system, a deleted user): "our staff", "the client"
+function Who({ event }: { event: OrderWithHistory["events"][number] }) {
+  const role = event.actorType === "USER" || event.actorType === "RIDER" ? ROLES[event.actorType] : null;
+  if (!event.actorName || !role) return <>{ACTORS[event.actorType]}</>;
+  return (
+    <>
+      <bdi className="font-medium">{event.actorName}</bdi> ({role})
+    </>
+  );
+}
 
 function History({ order }: { order: OrderWithHistory }) {
   return (
@@ -577,7 +645,7 @@ function History({ order }: { order: OrderWithHistory }) {
         {order.events.map((event) => (
           <li key={event.id} className="flex justify-between gap-2">
             <span>
-              {EVENTS[event.type] ?? event.type} by {ACTORS[event.actorType]}
+              {EVENTS[event.type] ?? event.type} by <Who event={event} />
             </span>
             <time dateTime={event.createdAt} className="shrink-0 text-zinc-600">
               {timeWords(event.createdAt)}

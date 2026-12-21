@@ -23,10 +23,12 @@ import {
   NEXT_STATUSES,
   orderId,
   setOrderPrice,
+  takeBackOrder,
   updateOrder,
   type OrderChanged,
   type OrderDetail,
   type OrderPlaceInput,
+  type OrderSeen,
   type OrderWithNames,
 } from "@/types/order-type";
 
@@ -35,6 +37,31 @@ const notFound = (id: number) => new NotFoundException(`No order found with the 
 // Someone changed the order between our read and our write
 const changedMeanwhile = (id: number) =>
   new ConflictException(`Order ${id} was changed by someone else meanwhile. Load it again and retry.`);
+
+// Refuses a change made from an old screen: the board sends the status, rider and fee it showed.
+// The repository checks them again in its WHERE, for a change that lands between this read and the write.
+function checkSeen(order: OrderWithNames, seen: OrderSeen): void {
+  const now: string[] = [];
+  if (order.status !== seen.status) now.push(`it is "${order.status}"`);
+  if (order.riderId !== seen.riderId) now.push(order.rider ? `its rider is ${order.rider.name}` : "it has no rider");
+  if (!samePrice(order.priceUsd, seen.priceUsd)) now.push(`its fee is ${order.priceUsd ? `$${order.priceUsd}` : "not set"}`);
+  if (now.length > 0) {
+    throw new ConflictException(
+      `Order ${order.id} was changed since you loaded it: now ${now.join(", ")}. Look at it again before you retry.`,
+      "ORDER_CHANGED",
+    );
+  }
+}
+
+// "3" and "3.00" are the same fee
+const samePrice = (a: string | null, b: string | null) => (a === null || b === null ? a === b : Number(a) === Number(b));
+
+// Someone changed the order between our read and our write, or since the board loaded it
+const changedSinceSeen = (id: number) =>
+  new ConflictException(
+    `Order ${id} was changed by someone else meanwhile. Look at it again before you retry.`,
+    "ORDER_CHANGED",
+  );
 
 // The rider's link holds the token, the database only its hash: someone who reads the database can't open the links
 export const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -207,17 +234,18 @@ export class OrderService {
     return { order, clientTold };
   }
 
-  // POST /api/orders/:id/status
-  //   new       -> confirms a quote for the client (they said yes by phone),
-  //                or takes an assigned / picked up order back from its rider
+  // POST /api/orders/:id/status   (every body has "seen": the order as the board showed it, see checkSeen)
+  //   new       -> confirms a quote for the client (they said yes by phone), at the fee our staff saw
   //   assigned  -> gives the order to a rider (or another one) and returns the rider's new link
   //   picked_up, delivered, failed -> our staff do the rider's step for them
   //   cancelled -> cancels any open order, and tells the client
+  // Taking an order back from its rider is takeBack below.
   // The client is not told about the rider's steps yet: that comes once WhatsApp is tested for real.
   static async changeStatus(params: unknown, body: unknown, actor: StaffActor): Promise<OrderChanged> {
     const { id } = orderId.parse(params);
-    const input = changeOrderStatus.parse(body);
+    const { seen, ...input } = changeOrderStatus.parse(body);
     const order = await loadOrder(id);
+    checkSeen(order, seen);
 
     if (!NEXT_STATUSES[order.status].includes(input.status)) {
       throw new ConflictException(`Order ${id} is "${order.status}", so it can't become "${input.status}".`);
@@ -225,22 +253,19 @@ export class OrderService {
 
     if (input.status === "cancelled") {
       const { cancelReason, cancelNote } = input;
-      if (!(await OrderRepository.cancelByStaff(id, order.status, { cancelReason, cancelNote }, actor.userId))) {
-        throw changedMeanwhile(id);
+      if (!(await OrderRepository.cancelByStaff(id, seen, { cancelReason, cancelNote }, actor.userId))) {
+        throw changedSinceSeen(id);
       }
       const clientTold = order.client ? await WhatsappService.sendCancelled(order.client.waId, id) : null;
       return { order: await loadOrder(id), clientTold };
     }
 
-    if (input.status === "new" && order.status === "quote") {
-      if (order.priceUsd === null) throw new ConflictException(`Order ${id} has no price yet. Set it first.`);
-      if (!(await OrderRepository.confirmByStaff(id, actor.userId))) throw changedMeanwhile(id);
-      return { order: await loadOrder(id), clientTold: null };
-    }
-
     if (input.status === "new") {
-      // assigned or picked_up -> back to new: taken back from the rider
-      if (!(await OrderRepository.unassign(id, order.status, actor.userId))) throw changedMeanwhile(id);
+      if (order.status !== "quote") {
+        throw new ConflictException(`Order ${id} is "${order.status}". To take it back from its rider, use /take-back.`);
+      }
+      if (order.priceUsd === null) throw new ConflictException(`Order ${id} has no price yet. Set it first.`);
+      if (!(await OrderRepository.confirmByStaff(id, seen, actor.userId))) throw changedSinceSeen(id);
       return { order: await loadOrder(id), clientTold: null };
     }
 
@@ -254,7 +279,7 @@ export class OrderService {
       const token = randomBytes(32).toString("base64url");
       const assignmentId = await OrderRepository.assignRider(
         id,
-        order.status,
+        seen,
         {
           riderId: rider.id,
           riderPayPercent: rider.payPercent,
@@ -263,17 +288,36 @@ export class OrderService {
         },
         actor.userId,
       );
-      if (assignmentId === null) throw changedMeanwhile(id);
-      return { order: await loadOrder(id), clientTold: null, riderLink: `${appUrl.replace(/\/+$/, "")}/r/${token}` };
+      if (assignmentId === null) throw changedSinceSeen(id);
+      const riderLink = {
+        url: `${appUrl.replace(/\/+$/, "")}/r/${token}`,
+        rider: { id: rider.id, name: rider.name, phone: rider.phone }, // the rider this link was made for
+      };
+      return { order: await loadOrder(id), clientTold: null, riderLink };
     }
 
     // picked_up, delivered, failed: our staff do it for the rider (when the rider calls, for example)
-    const by = { actorType: "USER", actorUserId: actor.userId } as const;
+    const by = { actorType: "USER", actorUserId: actor.userId, seen } as const;
     const done =
       input.status === "picked_up"
         ? await OrderRepository.markPickedUp(id, by)
         : await OrderRepository.finish(id, input, by);
-    if (!done) throw changedMeanwhile(id);
+    if (!done) throw changedSinceSeen(id);
+    return { order: await loadOrder(id), clientTold: null };
+  }
+
+  // POST /api/orders/:id/take-back  { seen }
+  // An assigned or picked up order is "new" again, waiting for a rider, and the rider's link stops working.
+  // Its own action, so a stale "Client agreed" (which also makes the order "new") can never do this.
+  static async takeBack(params: unknown, body: unknown, actor: StaffActor): Promise<OrderChanged> {
+    const { id } = orderId.parse(params);
+    const { seen } = takeBackOrder.parse(body);
+    const order = await loadOrder(id);
+    checkSeen(order, seen);
+    if (order.status !== "assigned" && order.status !== "picked_up") {
+      throw new ConflictException(`Order ${id} is "${order.status}": no rider has it.`);
+    }
+    if (!(await OrderRepository.unassign(id, seen, actor.userId))) throw changedSinceSeen(id);
     return { order: await loadOrder(id), clientTold: null };
   }
 }
