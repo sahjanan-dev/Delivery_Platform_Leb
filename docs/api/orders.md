@@ -9,10 +9,10 @@ For ADMIN and DISPATCHER only (401 when not signed in, 403 for a BUSINESS user).
 | GET | `/api/orders/:id` | One order with its history (`events`) | 200 |
 | PATCH | `/api/orders/:id` | Change the details | 200 |
 | POST | `/api/orders/:id/price` | Set the fee of a quote and send it to the client | 200 |
-| POST | `/api/orders/:id/status` | Confirm a quote, or cancel | 200 |
+| POST | `/api/orders/:id/status` | Move the order: confirm, give to a rider, picked up, delivered, failed, cancel | 200 |
+| POST | `/api/orders/:id/take-back` | Take the order back from its rider | 200 |
 
-The steps that need a rider (`assigned`, `picked_up`, `delivered`, `failed`) come with the rider module.
-Until then `/status` answers 400 `NOT_AVAILABLE_YET` for them.
+Riders are managed in [riders.md](riders.md).
 
 ## Who sets the fee
 
@@ -29,6 +29,19 @@ The staff find it with `GET /api/orders?needsPrice=true`.
 Filters, all optional: `status`, `service`, `needsPrice`, `clientId`, `riderId`, `businessId`, `from` (included),
 `to` (not included), `limit` (1–100, default 20), `offset`. Send `from` and `to` with a time zone
 (`2026-12-11T00:00:00+02:00`).
+
+## GET /api/orders/:id
+
+The order, and its history in `events`, oldest first. Each line says who did it:
+
+```json
+{ "id": 9, "type": "cancelled", "fromStatus": "assigned", "toStatus": "cancelled", "actorType": "USER",
+  "actorUserId": "u_12", "actorRiderId": null, "actorName": "Sara", "createdAt": "2026-12-21T16:20:10.000Z" }
+```
+
+`actorType`: `USER` (our staff), `RIDER`, `CUSTOMER` (the client, on WhatsApp or the order form) or `SYSTEM`.
+`actorName` is the staff member's or the rider's name, so staff know whom to ask. It is `null` for the client and
+the system, and when that user or rider was deleted.
 
 ## POST /api/orders
 
@@ -72,18 +85,61 @@ Only for a `quote` (else 409). The client gets the price on WhatsApp with **Conf
 
 ## POST /api/orders/:id/status
 
-| Body | Allowed from | Effect |
+Every body also has `seen`: the order as the board showed it when our staff tapped.
+
+```json
+{ "status": "new", "seen": { "status": "quote", "riderId": null, "priceUsd": "6.50" } }
+```
+
+If the order's status, rider or fee is not what `seen` says any more, nothing changes and the answer is
+409 `ORDER_CHANGED`: a board left open must not undo what a colleague did meanwhile.
+
+| Body (plus `seen`) | Allowed from | Effect |
 |---|---|---|
-| `{ "status": "new" }` | `quote` with a price | Confirms for the client (they said yes by phone) |
+| `{ "status": "new" }` | `quote` with a price | Confirms for the client (they said yes by phone), at the fee in `seen` |
+| `{ "status": "assigned", "riderId": 4 }` | `new`, `assigned`, `picked_up` | Gives it to a rider and answers with their link (see below) |
+| `{ "status": "picked_up" }` | `assigned` | The rider has the goods |
+| `{ "status": "delivered", "collectedUsd": "20", "collectedLbp": 900000 }` | `picked_up` | Delivered. Both amounts optional: the cash the rider collected |
+| `{ "status": "failed", "failReason": "..." }` | `picked_up` | Could not deliver |
 | `{ "status": "cancelled", "cancelReason": "...", "cancelNote": "..." }` | `quote`, `new`, `assigned`, `picked_up` | Cancels and tells the client. A rider's link stops working |
 
 `cancelReason`: `client_asked`, `client_unreachable`, `duplicate`, `wrong_details`, `no_rider`, `client_declined`,
 `other` (then `cancelNote` is required).
 
-## Answer of /price and /status
+### Giving an order to a rider
+
+- The rider must be active (else 409).
+- The rider's pay is copied into the order: `riderPayPercent` (their percent now) and `riderPayUsd` (that share of the
+  fee, to the cent). Changing the rider's percent later never changes this order. Changing the order's fee does.
+- The answer has `riderLink`: `url`, the rider's private page for this order, and `rider`, the rider it was made for.
+  Show and send the link with that `rider`, not with the order's rider on screen, which may be older ([rider-order.md](rider-order.md)). **It is shown only this once.** Send it to the
+  rider. Lost it? Give the order to the same rider again: that makes a new link and stops the old one.
+- Giving it to another rider stops the previous rider's link. A picked up order given to another rider is
+  `assigned` again: the new rider has to pick it up.
+- `delivered` and `failed` stop the link too.
+
+Our staff can do the rider's steps (`picked_up`, `delivered`, `failed`) when the rider calls.
+The client is not told about the rider's steps yet: that comes once WhatsApp is tested for real.
+
+## POST /api/orders/:id/take-back
+
+Body: `{ "seen": { ... } }`, as above. Allowed from `assigned` and `picked_up`: the order is `new` again and the
+rider's link stops working. It is its own endpoint so that a late "client agreed" (also `new`) can never do it.
+
+## Answer of /price, /status and /take-back
 
 ```json
 { "order": { "id": 152, "status": "quote", "priceUsd": "6.50" }, "clientTold": true }
+```
+
+After `assigned`:
+
+```json
+{
+  "order": { "id": 152, "status": "assigned", "riderPayUsd": "2.40" },
+  "clientTold": null,
+  "riderLink": { "url": "https://.../r/Xy...", "rider": { "id": 4, "name": "Hassan", "phone": "96170000000" } }
+}
 ```
 
 `clientTold`: `true` = WhatsApp accepted the message, `false` = it was not sent (call the client),
@@ -95,6 +151,6 @@ Only for a `quote` (else 409). The client gets the price on WhatsApp with **Conf
 |---|---|---|
 | 400 | `VALIDATION` | A field is missing or wrong |
 | 400 | `PRICE_NEEDED` | The fee is not automatic and `priceUsd` was not sent |
-| 400 | `NOT_AVAILABLE_YET` | A step that needs a rider |
-| 404 | `NOT_FOUND` | No such order, client, address, zone or area |
-| 409 | `CONFLICT` | The order's status does not allow it, or someone changed it meanwhile |
+| 404 | `NOT_FOUND` | No such order, client, address, zone, area or rider |
+| 409 | `CONFLICT` | The order's status does not allow it, or the rider is stopped |
+| 409 | `ORDER_CHANGED` | The order is not as `seen` says any more (status, rider or fee): load it again |

@@ -7,7 +7,13 @@ import { DatabaseException } from "@/exceptions/database-exception";
 import { NotFoundException } from "@/exceptions/not-found-exception";
 import { isDatabaseDown, isPrismaError } from "@/exceptions/prisma-exception";
 import { OrderFormRepository } from "@/repository/orderForm-repository";
-import type { OrderDetail, OrderPlace as OrderPlaceView, OrderWithNames } from "@/types/order-type";
+import type {
+  OrderDetail,
+  OrderEventSummary,
+  OrderPlace as OrderPlaceView,
+  OrderSeen,
+  OrderWithNames,
+} from "@/types/order-type";
 
 // orders has no PostGIS column (lat/lng are plain Float), so the generated Prisma client handles every query.
 // Each change is saved in order_events in the same transaction as the change itself.
@@ -16,6 +22,8 @@ import type { OrderDetail, OrderPlace as OrderPlaceView, OrderWithNames } from "
 // The status may change between the moment the service reads an order and the moment it writes
 // (the client taps Confirm while staff cancel). So every write repeats the expected status in its WHERE,
 // and returns false when it no longer matches: nothing was saved.
+// A status change by our staff repeats all they saw (status, rider and fee, see OrderSeen): a board left open
+// must not undo what a colleague did meanwhile.
 
 // One side of the order (pickup or dropoff), as the service sends it
 export type OrderPlace = {
@@ -59,9 +67,29 @@ export type OrderUpdate = {
   recipientPhone?: string | null;
   notes?: string | null;
   priceUsd?: string;
+  riderPayUsd?: string | null; // follows priceUsd when the order already has a rider
   codUsd?: string | null;
   codLbp?: bigint | null;
 };
+
+// Who moved the order: one of our staff (dashboard), with what they saw, or the rider (their private link).
+// assignmentId ties the history line to the link the rider used.
+export type OrderStepBy =
+  | { actorType: "USER"; actorUserId: string; seen: OrderSeen }
+  | { actorType: "RIDER"; actorRiderId: number; assignmentId: number };
+
+// What the service sends to give an order to a rider
+export type OrderAssign = {
+  riderId: number;
+  riderPayPercent: number; // the rider's share now, copied so later changes don't touch this order
+  riderPayUsd: string | null; // "2.40", null when the order has no price yet
+  tokenHash: string; // SHA-256 of the rider's link token
+};
+
+// The end of a delivery
+export type OrderFinish =
+  | { status: "delivered"; collectedUsd?: string; collectedLbp?: bigint }
+  | { status: "failed"; failReason: string };
 
 export type OrderFilter = {
   status?: OrderStatus;
@@ -138,7 +166,18 @@ const eventSelect = {
   actorUserId: true,
   actorRiderId: true,
   createdAt: true,
+  actorUser: { select: { name: true } },
+  actorRider: { select: { name: true } },
 } satisfies Prisma.OrderEventSelect;
+
+type EventRow = Prisma.OrderEventGetPayload<{ select: typeof eventSelect }>;
+
+// The name of who did it, so staff know whom to ask (a cancel by mistake, for example).
+// null for the client and the system, and when that user or rider was deleted.
+const toEvent = ({ actorUser, actorRider, ...event }: EventRow): OrderEventSummary => ({
+  ...event,
+  actorName: actorUser?.name ?? actorRider?.name ?? null,
+});
 
 type Row = Prisma.OrderGetPayload<{ select: typeof withNamesSelect }>;
 
@@ -223,6 +262,32 @@ function databaseError(err: unknown, action: string): DatabaseException {
   return new DatabaseException(`Something went wrong while trying to ${action}. Please try again.`);
 }
 
+// order_events.data is JSON, which has no BigInt: pounds are saved as strings ("900000")
+const toJson = (value: object): Prisma.InputJsonValue =>
+  JSON.parse(JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? v.toString() : v)));
+
+// The order is still as our staff saw it on their screen. Put the fixed status of a step after it.
+const asSeen = (seen: OrderSeen): Prisma.OrderWhereInput => ({
+  status: seen.status,
+  riderId: seen.riderId,
+  priceUsd: seen.priceUsd,
+});
+
+// Who may still move the order:
+//   a rider -> only while their link works: if our staff take the order back at the same moment,
+//              the rider's tap changes nothing
+//   our staff -> only while the order is as they saw it
+const stillTheirs = (by: OrderStepBy): Prisma.OrderWhereInput =>
+  by.actorType === "RIDER"
+    ? { riderId: by.actorRiderId, OrderAssigments: { some: { id: by.assignmentId, revokedAt: null } } }
+    : asSeen(by.seen);
+
+// The history columns of who did a step
+const eventActor = (by: OrderStepBy) =>
+  by.actorType === "RIDER"
+    ? { assignmentId: by.assignmentId, actor: { actorType: by.actorType, actorRiderId: by.actorRiderId } }
+    : { assignmentId: undefined, actor: { actorType: by.actorType, actorUserId: by.actorUserId } };
+
 const linkMissing = () => new NotFoundException("The client, a zone or an area of this order does not exist.");
 
 const whereOf = (f: OrderFilter): Prisma.OrderWhereInput => {
@@ -304,7 +369,7 @@ export class OrderRepository {
       });
       if (!row) return null;
       const { orderevents, ...order } = row;
-      return { ...toWithNames(order), events: orderevents };
+      return { ...toWithNames(order), events: orderevents.map(toEvent) };
     } catch (err) {
       throw databaseError(err, "load this order");
     }
@@ -399,13 +464,14 @@ export class OrderRepository {
     }
   }
 
-  // Our staff confirm a quote for the client (by phone, for example).
-  // false -> the order is not a quote any more, or it has no price
-  static async confirmByStaff(id: number, userId: string): Promise<boolean> {
+  // Our staff confirm a quote for the client (by phone, for example), at the fee they saw.
+  // false -> the order is not as they saw it any more (not a quote, or another fee)
+  static async confirmByStaff(id: number, seen: OrderSeen, userId: string): Promise<boolean> {
+    if (seen.status !== "quote" || seen.priceUsd === null) return false;
     try {
       return await prisma.$transaction(async (tx) => {
         const { count } = await tx.order.updateMany({
-          where: { id, status: "quote", priceUsd: { not: null } },
+          where: { id, ...asSeen(seen) },
           data: { status: "new", stepChangedAt: new Date() },
         });
         if (count === 0) return false;
@@ -427,10 +493,10 @@ export class OrderRepository {
   }
 
   // Cancels an order. If a rider has it, their link stops working (the assignment is revoked).
-  // false -> the order is no longer in the status the service saw
+  // false -> the order is not as our staff saw it any more
   static async cancelByStaff(
     id: number,
-    fromStatus: OrderStatus,
+    seen: OrderSeen,
     reason: { cancelReason: CancelReason; cancelNote?: string },
     userId: string,
   ): Promise<boolean> {
@@ -438,7 +504,7 @@ export class OrderRepository {
     try {
       return await prisma.$transaction(async (tx) => {
         const { count } = await tx.order.updateMany({
-          where: { id, status: fromStatus },
+          where: { id, ...asSeen(seen) },
           data: { status: "cancelled", ...reason, stepChangedAt: now, finishedAt: now },
         });
         if (count === 0) return false;
@@ -450,7 +516,7 @@ export class OrderRepository {
           data: {
             orderId: id,
             type: "cancelled",
-            fromStatus,
+            fromStatus: seen.status,
             toStatus: "cancelled",
             actorType: "USER",
             actorUserId: userId,
@@ -461,6 +527,161 @@ export class OrderRepository {
       });
     } catch (err) {
       throw databaseError(err, "cancel the order");
+    }
+  }
+
+  // Gives the order to a rider, in ONE transaction:
+  //   1. the order becomes "assigned" with the rider and their pay (pickedUpAt is cleared: when an order that
+  //      was picked up goes to another rider, the new one still has to pick it up)
+  //   2. the links of the previous riders stop working (assignments revoked, "REASSIGNED")
+  //   3. a new link is made for this rider
+  //   4. one line of history, tied to the new link
+  // Giving it again to the same rider makes a new link: use it when the rider lost the old one.
+  // Returns the new assignment's id, or null when the order is not as our staff saw it any more (nothing saved).
+  // P2003 -> the rider was deleted in between
+  static async assignRider(
+    id: number,
+    seen: OrderSeen,
+    data: OrderAssign,
+    userId: string,
+  ): Promise<number | null> {
+    const now = new Date();
+    const { tokenHash, ...rider } = data;
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const { count } = await tx.order.updateMany({
+          where: { id, ...asSeen(seen) },
+          data: { status: "assigned", ...rider, assignedAt: now, pickedUpAt: null, stepChangedAt: now },
+        });
+        if (count === 0) return null;
+        await tx.orderAssignment.updateMany({
+          where: { orderId: id, revokedAt: null },
+          data: { revokedAt: now, revokedById: userId, revokedReason: "REASSIGNED" },
+        });
+        const assignment = await tx.orderAssignment.create({
+          data: { orderId: id, riderId: data.riderId, tokenHash, assignedAt: now, assignedById: userId },
+          select: { id: true },
+        });
+        await tx.orderEvent.create({
+          data: {
+            orderId: id,
+            assignmentId: assignment.id,
+            type: "assigned",
+            fromStatus: seen.status,
+            toStatus: "assigned",
+            actorType: "USER",
+            actorUserId: userId,
+            data: { riderId: data.riderId },
+          },
+        });
+        return assignment.id;
+      });
+    } catch (err) {
+      if (isPrismaError(err, "P2003")) throw new NotFoundException(`No rider found with the id ${data.riderId}.`);
+      throw databaseError(err, "give the order to the rider");
+    }
+  }
+
+  // Takes the order back from its rider: it is "new" again, waiting for a rider, and the rider's link stops working.
+  // false -> the order is not as our staff saw it any more (another rider, another status...)
+  static async unassign(id: number, seen: OrderSeen, userId: string): Promise<boolean> {
+    if (seen.status !== "assigned" && seen.status !== "picked_up") return false;
+    const now = new Date();
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const { count } = await tx.order.updateMany({
+          where: { id, ...asSeen(seen) },
+          data: {
+            status: "new",
+            riderId: null,
+            riderPayPercent: null,
+            riderPayUsd: null,
+            assignedAt: null,
+            pickedUpAt: null,
+            stepChangedAt: now,
+          },
+        });
+        if (count === 0) return false;
+        await tx.orderAssignment.updateMany({
+          where: { orderId: id, revokedAt: null },
+          data: { revokedAt: now, revokedById: userId, revokedReason: "UNASSIGNED" },
+        });
+        await tx.orderEvent.create({
+          data: {
+            orderId: id,
+            type: "unassigned",
+            fromStatus: seen.status,
+            toStatus: "new",
+            actorType: "USER",
+            actorUserId: userId,
+          },
+        });
+        return true;
+      });
+    } catch (err) {
+      throw databaseError(err, "take the order back from the rider");
+    }
+  }
+
+  // The rider has the goods. Done by the rider on their link, or by our staff when the rider calls.
+  // false -> the order is not "assigned" any more
+  static async markPickedUp(id: number, by: OrderStepBy): Promise<boolean> {
+    const now = new Date();
+    const { assignmentId, actor } = eventActor(by);
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const { count } = await tx.order.updateMany({
+          where: { id, ...stillTheirs(by), status: "assigned" },
+          data: { status: "picked_up", pickedUpAt: now, stepChangedAt: now },
+        });
+        if (count === 0) return false;
+        await tx.orderEvent.create({
+          data: { orderId: id, assignmentId, type: "picked_up", fromStatus: "assigned", toStatus: "picked_up", ...actor },
+        });
+        return true;
+      });
+    } catch (err) {
+      throw databaseError(err, "mark the order as picked up");
+    }
+  }
+
+  // Ends the delivery: "delivered" (with the cash collected) or "failed" (with why).
+  // The rider's link stops working once the order is finished: the assignment is revoked ("FINISHED").
+  // false -> the order is not "picked_up" any more
+  static async finish(id: number, data: OrderFinish, by: OrderStepBy): Promise<boolean> {
+    const now = new Date();
+    const { status, ...fields } = data;
+    const { assignmentId, actor } = eventActor(by);
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const { count } = await tx.order.updateMany({
+          where: { id, ...stillTheirs(by), status: "picked_up" },
+          data: { status, ...fields, stepChangedAt: now, finishedAt: now },
+        });
+        if (count === 0) return false;
+        await tx.orderAssignment.updateMany({
+          where: { orderId: id, revokedAt: null },
+          data: {
+            revokedAt: now,
+            revokedById: by.actorType === "USER" ? by.actorUserId : null,
+            revokedReason: "FINISHED",
+          },
+        });
+        await tx.orderEvent.create({
+          data: {
+            orderId: id,
+            assignmentId,
+            type: status,
+            fromStatus: "picked_up",
+            toStatus: status,
+            ...actor,
+            data: toJson(fields),
+          },
+        });
+        return true;
+      });
+    } catch (err) {
+      throw databaseError(err, `mark the order as ${status}`);
     }
   }
 

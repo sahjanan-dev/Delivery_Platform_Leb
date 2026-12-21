@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import type { CancelReason, OrderStatus } from "@/app/generated/prisma/enums";
-import type { OrderDetail, OrderWithNames } from "@/types/order-type";
+import type { OrderDetail, OrderWithNames, RiderLink } from "@/types/order-type";
+import type { RiderWithLoad } from "@/types/rider-type";
 
-// What the order board shares: the calls to /api/orders (docs/api/orders.md), the types of their answers
+// What the order board shares: the calls to /api/orders (docs/api/orders.md) and /api/riders
+// (docs/api/riders.md), the types of their answers
 // and the words shown for statuses and reasons.
 
 // ---------- Types ----------
@@ -12,7 +14,9 @@ type Json<T> = T extends Date | bigint ? string : T extends object ? { [K in key
 
 export type Order = Json<OrderWithNames>;
 export type OrderWithHistory = Json<OrderDetail>;
-export type Changed = { order: Order; clientTold: boolean | null };
+export type { RiderLink };
+export type Changed = { order: Order; clientTold: boolean | null; riderLink?: RiderLink };
+export type Rider = Json<RiderWithLoad>;
 
 export type ApiError = { code: string; message: string };
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };

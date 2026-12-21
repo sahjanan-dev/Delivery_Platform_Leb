@@ -15,7 +15,10 @@ import {
   type Changed,
   type Order,
   type OrderWithHistory,
+  type Rider,
+  type RiderLink,
 } from "./orders-api";
+import type { Paginated } from "@/types/common";
 
 // One order: its details, what our staff can do with it, and its history.
 
@@ -36,14 +39,23 @@ export function OrderPanel({ id, version, onClose, onChanged }: Props) {
   const { data: order, error } = useLive<OrderWithHistory>(`/api/orders/${id}`, version);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [sending, setSending] = useState(false);
+  // The rider's link is in the answer only once, so it stays here until the next change.
+  // Every later change (another rider, taken back, delivered) stops it, so it is hidden then.
+  // It is kept with the rider it was made for, and the box shows that rider, never the order's current one:
+  // the order on screen is reloaded later, and may still name the previous rider until then.
+  const [riderLink, setRiderLink] = useState<RiderLink | null>(null);
 
   // Sends a change, says what happened, and loads everything again: also after a refusal, because it often
   // means that the client or a colleague changed the order first.
-  async function change(path: "price" | "status", body: object, done: string) {
+  // A status change carries the order as shown here (seen): the server refuses it (409) if it changed since,
+  // so a board left open can't undo what a colleague did.
+  async function change(path: ChangePath, body: object, done: string) {
     setNotice(null);
     setSending(true);
-    const result = await callApi<Changed>(`/api/orders/${id}/${path}`, body);
+    const seen = order && { status: order.status, riderId: order.riderId, priceUsd: order.priceUsd };
+    const result = await callApi<Changed>(`/api/orders/${id}/${path}`, path === "price" ? body : { ...body, seen });
     setSending(false);
+    if (result.ok) setRiderLink(result.data.riderLink ?? null);
     if (!result.ok) setNotice({ tone: "bad", text: result.error.message });
     else if (result.data.clientTold === false) {
       setNotice({ tone: "warning", text: `${done} But WhatsApp did not send our message: please call the client.` });
@@ -73,6 +85,7 @@ export function OrderPanel({ id, version, onClose, onChanged }: Props) {
           {notice.text}
         </p>
       )}
+      {riderLink && <RiderLinkBox link={riderLink} orderId={id} />}
       {!order && !error && <p className="text-zinc-600">Loading…</p>}
 
       {order && (
@@ -114,8 +127,7 @@ function Details({ order }: { order: Order }) {
         </Row>
       )}
       {order.notes && <Row label="Notes">{order.notes}</Row>}
-      {order.codUsd && <Row label="Cash to collect">${order.codUsd}</Row>}
-      {order.codLbp && <Row label="Cash to collect">{Number(order.codLbp).toLocaleString("en-US")} LBP</Row>}
+      <Cash order={order} />
       {order.rider && (
         <Row label="Rider">
           <bdi>{order.rider.name}</bdi>
@@ -130,6 +142,53 @@ function Details({ order }: { order: Order }) {
         </Row>
       )}
     </dl>
+  );
+}
+
+// Cash on delivery, one line per currency: what the rider had to collect and, once delivered, what they
+// collected. When the two differ the line is marked, in words and not only in colour, so staff can't miss it
+// (the rider had to take $20 and entered $15). An empty amount at delivery means nothing was collected.
+const CURRENCIES = [
+  { due: "codUsd", got: "collectedUsd", unit: 100, words: (cents: bigint) => `$${(Number(cents) / 100).toFixed(2)}` },
+  { due: "codLbp", got: "collectedLbp", unit: 1, words: (lbp: bigint) => `${lbp.toLocaleString("en-US")} LBP` },
+] as const;
+
+// "20.50" -> 2050n cents for dollars, "900000" -> 900000n for pounds: whole numbers, so no float rounding
+const toWhole = (amount: string | null, unit: number): bigint =>
+  amount === null ? 0n : unit === 1 ? BigInt(amount) : BigInt(Math.round(Number(amount) * unit));
+
+function Cash({ order }: { order: Order }) {
+  const delivered = order.status === "delivered";
+  const lines = CURRENCIES.flatMap(({ due, got, unit, words }) => {
+    if (order[due] === null && (!delivered || order[got] === null)) return [];
+    const dueAmount = toWhole(order[due], unit);
+    const gotAmount = toWhole(order[got], unit);
+    // Only a delivered order has what was collected
+    const gap = delivered ? gotAmount - dueAmount : 0n;
+    return [{ key: due, due: words(dueAmount), got: delivered ? words(gotAmount) : null, gap, words }];
+  });
+  if (lines.length === 0) return null;
+
+  return (
+    <Row label="Cash">
+      {lines.map((line) => (
+        <span key={line.key} className={line.gap === 0n ? "block" : "-mx-1 block rounded bg-amber-100 px-1 text-amber-950"}>
+          To collect <span className="font-medium">{line.due}</span>
+          {line.got !== null && (
+            <>
+              {" · collected "}
+              <span className="font-medium">{line.got}</span>
+            </>
+          )}
+          {line.gap !== 0n && (
+            <span className="font-bold">
+              {" · "}
+              {line.words(line.gap < 0n ? -line.gap : line.gap)} {line.gap < 0n ? "less" : "more"}
+            </span>
+          )}
+        </span>
+      ))}
+    </Row>
   );
 }
 
@@ -187,29 +246,82 @@ function Place({ order, side }: { order: Order; side: "pickup" | "dropoff" }) {
   );
 }
 
+// ---------- Rider link ----------
+
+// Shown once, right after the order is given to a rider: our staff send it to the rider.
+// The name, the WhatsApp button and the link all come from the same answer, so they always match.
+function RiderLinkBox({ link: { url, rider }, orderId }: { link: RiderLink; orderId: number }) {
+  const [copied, setCopied] = useState(false);
+  const message = `Order #${orderId}: ${url}`;
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+    } catch {
+      setCopied(false); // the browser refused (a page that is not https): the link can still be selected by hand
+    }
+  }
+
+  return (
+    <div role="status" className="mb-3 space-y-2 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-950">
+      <p>
+        Send this link to <bdi className="font-bold">{rider.name}</bdi>. It is shown only now: if it gets lost, give the
+        order to {rider.name} again for a new one.
+      </p>
+      <input
+        readOnly
+        value={url}
+        dir="ltr"
+        aria-label="Rider's link"
+        onFocus={(e) => e.target.select()}
+        className={`${INPUT} mt-0 font-mono text-sm`}
+      />
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={copy} className={SECONDARY}>
+          {copied ? "Copied" : "Copy link"}
+        </button>
+        <a
+          href={`https://wa.me/${rider.phone.replace(/\D/g, "")}?text=${encodeURIComponent(message)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={`${SECONDARY} inline-flex items-center`}
+        >
+          Send on WhatsApp
+        </a>
+      </div>
+    </div>
+  );
+}
+
 // ---------- Actions ----------
+
+type ChangePath = "price" | "status" | "take-back";
 
 type ActionsProps = {
   order: Order;
   sending: boolean;
-  change: (path: "price" | "status", body: object, done: string) => Promise<void>;
+  change: (path: ChangePath, body: object, done: string) => Promise<void>;
 };
 
+// Which form is open under the buttons (null = only the buttons)
+type Mode = "assign" | "deliver" | "fail" | "cancel" | null;
+
+// What staff can do, by status:
+//   quote     -> set the price, confirm for the client
+//   new       -> give to a rider
+//   assigned  -> picked up, another rider (or a new link), take back from the rider
+//   picked_up -> delivered, failed, another rider, take back from the rider
+//   any open order -> cancel
 function Actions({ order, sending, change }: ActionsProps) {
   const [price, setPrice] = useState(order.priceUsd ?? "");
-  const [cancelling, setCancelling] = useState(false);
-  const [reason, setReason] = useState<CancelReason | "">("");
-  const [note, setNote] = useState("");
+  const [mode, setMode] = useState<Mode>(null);
+  const withRider = order.status === "assigned" || order.status === "picked_up";
+  const form = { sending, change, close: () => setMode(null) }; // what every form below gets
 
   function sendPrice(e: FormEvent) {
     e.preventDefault();
     void change("price", { priceUsd: price.trim().replace(",", ".") }, "Price saved.");
-  }
-
-  function cancel(e: FormEvent) {
-    e.preventDefault();
-    const body = { status: "cancelled", cancelReason: reason, cancelNote: note.trim() || undefined };
-    void change("status", body, "Order cancelled.");
   }
 
   return (
@@ -236,7 +348,7 @@ function Actions({ order, sending, change }: ActionsProps) {
         </form>
       )}
 
-      {!cancelling && (
+      {mode === null && (
         <div className="flex flex-wrap gap-2">
           {order.status === "quote" && order.priceUsd !== null && (
             <button
@@ -248,10 +360,50 @@ function Actions({ order, sending, change }: ActionsProps) {
               Client agreed to ${order.priceUsd}
             </button>
           )}
+          {order.status === "new" && (
+            <button type="button" disabled={sending} onClick={() => setMode("assign")} className={PRIMARY}>
+              Give to a rider
+            </button>
+          )}
+          {order.status === "assigned" && (
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => change("status", { status: "picked_up" }, "Marked as picked up.")}
+              className={PRIMARY}
+            >
+              Rider picked it up
+            </button>
+          )}
+          {order.status === "picked_up" && (
+            <>
+              <button type="button" disabled={sending} onClick={() => setMode("deliver")} className={PRIMARY}>
+                Delivered
+              </button>
+              <button type="button" disabled={sending} onClick={() => setMode("fail")} className={SECONDARY}>
+                Failed
+              </button>
+            </>
+          )}
+          {withRider && (
+            <>
+              <button type="button" disabled={sending} onClick={() => setMode("assign")} className={SECONDARY}>
+                Other rider or new link
+              </button>
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => change("take-back", {}, "Taken back from the rider. Their link stopped.")}
+                className={SECONDARY}
+              >
+                Take back from rider
+              </button>
+            </>
+          )}
           <button
             type="button"
             disabled={sending}
-            onClick={() => setCancelling(true)}
+            onClick={() => setMode("cancel")}
             className={`${SECONDARY} text-red-800`}
           >
             Cancel order
@@ -259,51 +411,200 @@ function Actions({ order, sending, change }: ActionsProps) {
         </div>
       )}
 
-      {cancelling && (
-        <form onSubmit={cancel} className="space-y-3 rounded-lg bg-zinc-50 p-3">
-          <label className="block text-sm font-medium">
-            Why is it cancelled?
-            <select
-              value={reason}
-              onChange={(e) => setReason(e.target.value as CancelReason | "")}
-              required
-              className={INPUT}
-            >
-              <option value="">Choose a reason</option>
-              {Object.entries(CANCEL_REASONS).map(([key, words]) => (
-                <option key={key} value={key}>
-                  {words}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-sm font-medium">
-            Note {reason !== "other" && <span className="font-normal text-zinc-600">(optional)</span>}
-            <textarea
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              required={reason === "other"}
-              maxLength={500}
-              rows={2}
-              className={INPUT}
-            />
-          </label>
-          <p className="text-sm text-zinc-600">The client gets a WhatsApp message. This can&apos;t be undone.</p>
-          <div className="flex gap-2">
-            <button
-              type="submit"
-              disabled={sending}
-              className="min-h-11 rounded-lg bg-red-700 px-4 font-bold text-white disabled:opacity-60"
-            >
-              Cancel this order
-            </button>
-            <button type="button" disabled={sending} onClick={() => setCancelling(false)} className={SECONDARY}>
-              Keep it
-            </button>
-          </div>
-        </form>
-      )}
+      {mode === "assign" && <AssignForm order={order} {...form} />}
+      {mode === "deliver" && <DeliverForm order={order} {...form} />}
+      {mode === "fail" && <FailForm {...form} />}
+      {mode === "cancel" && <CancelForm {...form} />}
     </div>
+  );
+}
+
+type FormProps = Omit<ActionsProps, "order"> & { close: () => void };
+
+const FORM = "space-y-3 rounded-lg bg-zinc-50 p-3";
+
+type FormButtonsProps = { sending: boolean; close: () => void; label: string; danger?: boolean };
+
+function FormButtons({ sending, close, label, danger }: FormButtonsProps) {
+  return (
+    <div className="flex gap-2">
+      <button
+        type="submit"
+        disabled={sending}
+        className={danger ? "min-h-11 rounded-lg bg-red-700 px-4 font-bold text-white disabled:opacity-60" : PRIMARY}
+      >
+        {label}
+      </button>
+      <button type="button" disabled={sending} onClick={close} className={SECONDARY}>
+        Back
+      </button>
+    </div>
+  );
+}
+
+// The active riders, with how many orders each has now, so the dispatcher sees who is free.
+// Choosing the same rider again makes a new link and stops the old one.
+function AssignForm({ order, sending, change, close }: FormProps & { order: Order }) {
+  const { data, error } = useLive<Paginated<Rider>>("/api/riders?active=true&limit=100", 0);
+  const [riderId, setRiderId] = useState(order.rider ? String(order.rider.id) : "");
+  const same = order.rider !== null && String(order.rider.id) === riderId;
+
+  function assign(e: FormEvent) {
+    e.preventDefault();
+    const body = { status: "assigned", riderId: Number(riderId) };
+    void change("status", body, same ? "New link made." : "Given to the rider.");
+  }
+
+  return (
+    <form onSubmit={assign} className={FORM}>
+      {error && <p className="text-sm text-red-800">{error.message}</p>}
+      {data?.data.length === 0 && <p className="text-sm text-zinc-600">There is no active rider. An admin adds them.</p>}
+      <label className="block text-sm font-medium">
+        Rider
+        <select
+          value={riderId}
+          onChange={(e) => setRiderId(e.target.value)}
+          required
+          disabled={!data}
+          className={INPUT}
+        >
+          <option value="">{data ? "Choose a rider" : "Loading…"}</option>
+          {data?.data.map((rider) => (
+            <option key={rider.id} value={rider.id}>
+              {rider.name} · {rider.openOrders === 0 ? "free" : `${rider.openOrders} open`}
+            </option>
+          ))}
+        </select>
+      </label>
+      {same && <p className="text-sm text-zinc-600">Same rider: they get a new link and the old one stops.</p>}
+      {order.status === "picked_up" && !same && riderId && (
+        <p className="text-sm text-zinc-600">The new rider has to pick it up from the first rider.</p>
+      )}
+      <FormButtons sending={sending} close={close} label={same ? "Make a new link" : "Give to this rider"} />
+    </form>
+  );
+}
+
+// The cash collected starts as the cash to collect: our staff change it only when the rider got something else
+function DeliverForm({ order, sending, change, close }: FormProps & { order: Order }) {
+  const [usd, setUsd] = useState(order.codUsd ?? "");
+  const [lbp, setLbp] = useState(order.codLbp ?? "");
+
+  function deliver(e: FormEvent) {
+    e.preventDefault();
+    const collectedUsd = usd.trim().replace(",", ".");
+    const collectedLbp = lbp.replace(/[\s,]/g, "");
+    const body = {
+      status: "delivered",
+      ...(collectedUsd && { collectedUsd }),
+      ...(collectedLbp && { collectedLbp }),
+    };
+    void change("status", body, "Marked as delivered.");
+  }
+
+  return (
+    <form onSubmit={deliver} className={FORM}>
+      <p className="text-sm text-zinc-600">Cash the rider collected. Leave empty when there was none.</p>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="text-sm font-medium">
+          Dollars
+          <input
+            value={usd}
+            onChange={(e) => setUsd(e.target.value)}
+            pattern="\s*\d{1,8}([.,]\d{1,2})?\s*"
+            title="An amount in dollars, like 20 or 20.50"
+            inputMode="decimal"
+            autoComplete="off"
+            className={INPUT}
+          />
+        </label>
+        <label className="text-sm font-medium">
+          Lebanese pounds
+          <input
+            value={lbp}
+            onChange={(e) => setLbp(e.target.value)}
+            pattern="[\d\s,]{1,20}"
+            title="A whole amount in pounds, like 900000"
+            inputMode="numeric"
+            autoComplete="off"
+            className={INPUT}
+          />
+        </label>
+      </div>
+      <FormButtons sending={sending} close={close} label="Mark as delivered" />
+    </form>
+  );
+}
+
+function FailForm({ sending, change, close }: FormProps) {
+  const [reason, setReason] = useState("");
+
+  function fail(e: FormEvent) {
+    e.preventDefault();
+    void change("status", { status: "failed", failReason: reason.trim() }, "Marked as failed.");
+  }
+
+  return (
+    <form onSubmit={fail} className={FORM}>
+      <label className="block text-sm font-medium">
+        Why could it not be delivered?
+        <textarea
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          required
+          maxLength={500}
+          rows={2}
+          className={INPUT}
+        />
+      </label>
+      <p className="text-sm text-zinc-600">This can&apos;t be undone. To try again, make a new order.</p>
+      <FormButtons sending={sending} close={close} label="Mark as failed" danger />
+    </form>
+  );
+}
+
+function CancelForm({ sending, change, close }: FormProps) {
+  const [reason, setReason] = useState<CancelReason | "">("");
+  const [note, setNote] = useState("");
+
+  function cancel(e: FormEvent) {
+    e.preventDefault();
+    const body = { status: "cancelled", cancelReason: reason, cancelNote: note.trim() || undefined };
+    void change("status", body, "Order cancelled.");
+  }
+
+  return (
+    <form onSubmit={cancel} className={FORM}>
+      <label className="block text-sm font-medium">
+        Why is it cancelled?
+        <select
+          value={reason}
+          onChange={(e) => setReason(e.target.value as CancelReason | "")}
+          required
+          className={INPUT}
+        >
+          <option value="">Choose a reason</option>
+          {Object.entries(CANCEL_REASONS).map(([key, words]) => (
+            <option key={key} value={key}>
+              {words}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="block text-sm font-medium">
+        Note {reason !== "other" && <span className="font-normal text-zinc-600">(optional)</span>}
+        <textarea
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          required={reason === "other"}
+          maxLength={500}
+          rows={2}
+          className={INPUT}
+        />
+      </label>
+      <p className="text-sm text-zinc-600">The client gets a WhatsApp message. This can&apos;t be undone.</p>
+      <FormButtons sending={sending} close={close} label="Cancel this order" danger />
+    </form>
   );
 }
 
@@ -315,8 +616,26 @@ const EVENTS: Record<string, string> = {
   confirmed: "Confirmed",
   cancelled: "Cancelled",
   updated: "Details changed",
+  assigned: "Given to a rider",
+  unassigned: "Taken back from the rider",
+  picked_up: "Picked up",
+  delivered: "Delivered",
+  failed: "Failed",
 };
 const ACTORS = { USER: "our staff", CUSTOMER: "the client", RIDER: "the rider", SYSTEM: "the system" };
+// Said after the name, so staff know if it was one of them or a rider
+const ROLES = { USER: "staff", RIDER: "rider" } as const;
+
+// "Sara (staff)", "Ali (rider)". Without a name (the client, the system, a deleted user): "our staff", "the client"
+function Who({ event }: { event: OrderWithHistory["events"][number] }) {
+  const role = event.actorType === "USER" || event.actorType === "RIDER" ? ROLES[event.actorType] : null;
+  if (!event.actorName || !role) return <>{ACTORS[event.actorType]}</>;
+  return (
+    <>
+      <bdi className="font-medium">{event.actorName}</bdi> ({role})
+    </>
+  );
+}
 
 function History({ order }: { order: OrderWithHistory }) {
   return (
@@ -326,7 +645,7 @@ function History({ order }: { order: OrderWithHistory }) {
         {order.events.map((event) => (
           <li key={event.id} className="flex justify-between gap-2">
             <span>
-              {EVENTS[event.type] ?? event.type} by {ACTORS[event.actorType]}
+              {EVENTS[event.type] ?? event.type} by <Who event={event} />
             </span>
             <time dateTime={event.createdAt} className="shrink-0 text-zinc-600">
               {timeWords(event.createdAt)}

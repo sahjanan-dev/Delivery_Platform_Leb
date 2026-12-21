@@ -75,11 +75,21 @@ export class OrderRoute {
     }
   }
 
-  // POST /api/orders/:id/status  { status: "new" } or { status: "cancelled", cancelReason, cancelNote? }
+  // POST /api/orders/:id/status  { status: "new", seen } or { status: "cancelled", cancelReason, cancelNote?, seen } ...
   static async changeStatus(req: Request, { params }: Ctx): Promise<Response> {
     try {
       const actor = await requireStaff(req);
       return json(await OrderService.changeStatus(await params, await req.json(), actor));
+    } catch (err) {
+      return handleError(err);
+    }
+  }
+
+  // POST /api/orders/:id/take-back  { seen }  (takes the order back from its rider)
+  static async takeBack(req: Request, { params }: Ctx): Promise<Response> {
+    try {
+      const actor = await requireStaff(req);
+      return json(await OrderService.takeBack(await params, await req.json(), actor));
     } catch (err) {
       return handleError(err);
     }

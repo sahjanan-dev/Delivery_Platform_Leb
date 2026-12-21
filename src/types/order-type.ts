@@ -164,25 +164,46 @@ export const updateOrder = z
   .strict()
   .refine(notEmpty, notEmptyMessage);
 
+// The steps a rider does on their page (/r/<token>). Our staff can do them too.
+const pickedUpStep = z.object({ status: z.literal("picked_up") }).strict();
+const deliveredStep = z
+  .object({
+    status: z.literal("delivered"),
+    collectedUsd: collectedUsd.optional(),
+    collectedLbp: lbp("collectedLbp").optional(),
+  })
+  .strict();
+const failedStep = z.object({ status: z.literal("failed"), failReason: longTextOrder }).strict();
+
+// Body of POST /api/rider-orders/:token/status
+export const riderStep = z.discriminatedUnion("status", [pickedUpStep, deliveredStep, failedStep]);
+
+// The order as our staff saw it when they tapped, sent with every status change.
+// If the status, the rider or the fee changed since, the change is refused (409 ORDER_CHANGED):
+// a board left open must not undo what a colleague did meanwhile.
+export const orderSeen = z
+  .object({
+    status: z.enum(OrderStatus),
+    riderId: positiveId.nullable(),
+    priceUsd: priceUsd.nullable(),
+  })
+  .strict();
+
 // Body of POST /api/orders/:id/status: moves the order to its next status (see NEXT_STATUSES).
 // What else must be sent depends on the new status. There is no "quote": an order never goes back to it.
+// Taking an order back from its rider is not here: it has its own endpoint (/take-back).
 export const changeOrderStatus = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("new") }).strict(), // confirm a quote, or take the order back from its rider
-  z.object({ status: z.literal("assigned"), riderId: positiveId }).strict(),
-  z.object({ status: z.literal("picked_up") }).strict(),
-  z
-    .object({
-      status: z.literal("delivered"),
-      collectedUsd: collectedUsd.optional(),
-      collectedLbp: lbp("collectedLbp").optional(),
-    })
-    .strict(),
-  z.object({ status: z.literal("failed"), failReason: longTextOrder }).strict(),
+  z.object({ status: z.literal("new"), seen: orderSeen }).strict(), // confirm a quote for the client
+  z.object({ status: z.literal("assigned"), riderId: positiveId, seen: orderSeen }).strict(),
+  pickedUpStep.extend({ seen: orderSeen }).strict(),
+  deliveredStep.extend({ seen: orderSeen }).strict(),
+  failedStep.extend({ seen: orderSeen }).strict(),
   z
     .object({
       status: z.literal("cancelled"),
       cancelReason: z.enum(CancelReason),
       cancelNote: longTextOrder.optional(),
+      seen: orderSeen,
     })
     .strict()
     .refine((c) => c.cancelReason !== "other" || c.cancelNote !== undefined, {
@@ -190,6 +211,9 @@ export const changeOrderStatus = z.discriminatedUnion("status", [
       path: ["cancelNote"],
     }),
 ]);
+
+// Body of POST /api/orders/:id/take-back: the order is "new" again and its rider's link stops working
+export const takeBackOrder = z.object({ seen: orderSeen }).strict();
 
 // Query string: ?limit=20&offset=0&status=new&service=package&needsPrice=true&clientId=7&riderId=2&businessId=3&from=..&to=..
 // needsPrice=true -> only the quotes waiting for our staff to set the fee.
@@ -220,6 +244,7 @@ export type CreateOrderInput = z.infer<typeof createOrder>;
 export type SetOrderPriceInput = z.infer<typeof setOrderPrice>;
 export type UpdateOrderInput = z.infer<typeof updateOrder>;
 export type ChangeOrderStatusInput = z.infer<typeof changeOrderStatus>;
+export type OrderSeen = z.infer<typeof orderSeen>;
 export type ListOrdersQuery = z.infer<typeof listOrder>;
 export type OrderId = z.infer<typeof orderId>;
 
@@ -290,6 +315,7 @@ export type OrderEventSummary = {
   actorType: ActorType;
   actorUserId: string | null;
   actorRiderId: number | null;
+  actorName: string | null; // the staff member's or the rider's name. null for the client and the system
   createdAt: Date;
 };
 
@@ -300,4 +326,10 @@ export type OrderDetail = OrderWithNames & {
 
 // POST /api/orders/:id/price and /status -> the order, and whether the client got our WhatsApp message.
 // clientTold: true = sent, false = it could not be sent (call the client), null = there was nothing to send.
-export type OrderChanged = { order: OrderWithNames; clientTold: boolean | null };
+// riderLink: only when the order was just given to a rider. It is the rider's private page for this order
+// (/r/<token>). It is shown this once and can't be read again: give the order to the same rider again for a new one.
+// The rider's private link, with the rider it was made for: the board shows them together,
+// so the link can't be sent to another rider by mistake
+export type RiderLink = { url: string; rider: { id: number; name: string; phone: string } };
+
+export type OrderChanged = { order: OrderWithNames; clientTold: boolean | null; riderLink?: RiderLink };
