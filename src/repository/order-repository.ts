@@ -440,11 +440,13 @@ export class OrderRepository {
     }
   }
 
-  // Sets the fee of a quote. false -> the order is not a quote any more
-  static async setQuotePrice(id: number, priceUsd: string, userId: string): Promise<boolean> {
+  // Sets the fee of a quote.
+  // false -> the order is not as our staff saw it any more (not a quote, or another fee)
+  static async setQuotePrice(id: number, seen: OrderSeen, priceUsd: string, userId: string): Promise<boolean> {
+    if (seen.status !== "quote") return false;
     try {
       return await prisma.$transaction(async (tx) => {
-        const { count } = await tx.order.updateMany({ where: { id, status: "quote" }, data: { priceUsd } });
+        const { count } = await tx.order.updateMany({ where: { id, ...asSeen(seen) }, data: { priceUsd } });
         if (count === 0) return false;
         await tx.orderEvent.create({
           data: {

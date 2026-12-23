@@ -47,13 +47,13 @@ export function OrderPanel({ id, version, onClose, onChanged }: Props) {
 
   // Sends a change, says what happened, and loads everything again: also after a refusal, because it often
   // means that the client or a colleague changed the order first.
-  // A status change carries the order as shown here (seen): the server refuses it (409) if it changed since,
+  // Every change carries the order as shown here (seen): the server refuses it (409) if it changed since,
   // so a board left open can't undo what a colleague did.
   async function change(path: ChangePath, body: object, done: string) {
     setNotice(null);
     setSending(true);
     const seen = order && { status: order.status, riderId: order.riderId, priceUsd: order.priceUsd };
-    const result = await callApi<Changed>(`/api/orders/${id}/${path}`, path === "price" ? body : { ...body, seen });
+    const result = await callApi<Changed>(`/api/orders/${id}/${path}`, { ...body, seen });
     setSending(false);
     if (result.ok) setRiderLink(result.data.riderLink ?? null);
     if (!result.ok) setNotice({ tone: "bad", text: result.error.message });
@@ -91,9 +91,14 @@ export function OrderPanel({ id, version, onClose, onChanged }: Props) {
       {order && (
         <>
           <Details order={order} />
-          {/* key: when the price or the status changes, the forms start again from the new values */}
+          {/* key: when the status, the price or the rider changes, the forms start again from the new values */}
           {!isFinished(order) && (
-            <Actions key={`${order.status}:${order.priceUsd}`} order={order} sending={sending} change={change} />
+            <Actions
+              key={`${order.status}:${order.priceUsd}:${order.riderId}`}
+              order={order}
+              sending={sending}
+              change={change}
+            />
           )}
           <History order={order} />
         </>
@@ -148,6 +153,8 @@ function Details({ order }: { order: Order }) {
 // Cash on delivery, one line per currency: what the rider had to collect and, once delivered, what they
 // collected. When the two differ the line is marked, in words and not only in colour, so staff can't miss it
 // (the rider had to take $20 and entered $15). An empty amount at delivery means nothing was collected.
+// A Buy & bring order with no amount set has nothing to compare with (the price is known only at the shop), so it
+// shows just what was collected. Any other order with no amount set had nothing to collect: cash there is marked.
 const CURRENCIES = [
   { due: "codUsd", got: "collectedUsd", unit: 100, words: (cents: bigint) => `$${(Number(cents) / 100).toFixed(2)}` },
   { due: "codLbp", got: "collectedLbp", unit: 1, words: (lbp: bigint) => `${lbp.toLocaleString("en-US")} LBP` },
@@ -159,12 +166,13 @@ const toWhole = (amount: string | null, unit: number): bigint =>
 
 function Cash({ order }: { order: Order }) {
   const delivered = order.status === "delivered";
+  const noAmountSet = order.service === "errand" && order.codUsd === null && order.codLbp === null;
   const lines = CURRENCIES.flatMap(({ due, got, unit, words }) => {
     if (order[due] === null && (!delivered || order[got] === null)) return [];
     const dueAmount = toWhole(order[due], unit);
     const gotAmount = toWhole(order[got], unit);
     // Only a delivered order has what was collected
-    const gap = delivered ? gotAmount - dueAmount : 0n;
+    const gap = delivered && !noAmountSet ? gotAmount - dueAmount : 0n;
     return [{ key: due, due: words(dueAmount), got: delivered ? words(gotAmount) : null, gap, words }];
   });
   if (lines.length === 0) return null;
@@ -173,10 +181,14 @@ function Cash({ order }: { order: Order }) {
     <Row label="Cash">
       {lines.map((line) => (
         <span key={line.key} className={line.gap === 0n ? "block" : "-mx-1 block rounded bg-amber-100 px-1 text-amber-950"}>
-          To collect <span className="font-medium">{line.due}</span>
+          {!noAmountSet && (
+            <>
+              To collect <span className="font-medium">{line.due}</span>
+            </>
+          )}
           {line.got !== null && (
             <>
-              {" · collected "}
+              {noAmountSet ? "Collected " : " · collected "}
               <span className="font-medium">{line.got}</span>
             </>
           )}

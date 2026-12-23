@@ -138,9 +138,21 @@ export const createOrder = z
     path: ["items"],
   });
 
+// The order as our staff saw it when they tapped, sent with every status change and every price.
+// If the status, the rider or the fee changed since, the change is refused (409 ORDER_CHANGED):
+// a board left open must not undo what a colleague did meanwhile.
+export const orderSeen = z
+  .object({
+    status: z.enum(OrderStatus),
+    riderId: positiveId.nullable(),
+    priceUsd: priceUsd.nullable(),
+  })
+  .strict();
+
 // Body of POST /api/orders/:id/price: sets the fee of a quote and sends it to the client to confirm.
 // Sending the same price again sends the message again.
-export const setOrderPrice = z.object({ priceUsd }).strict();
+// seen.priceUsd is the fee the board showed, priceUsd the new one.
+export const setOrderPrice = z.object({ priceUsd, seen: orderSeen }).strict();
 
 // Body of PATCH /api/orders/:id. The client, the service and the status are not changed here.
 // The price of a quote is not changed here either: use /price, so the client is told.
@@ -177,17 +189,6 @@ const failedStep = z.object({ status: z.literal("failed"), failReason: longTextO
 
 // Body of POST /api/rider-orders/:token/status
 export const riderStep = z.discriminatedUnion("status", [pickedUpStep, deliveredStep, failedStep]);
-
-// The order as our staff saw it when they tapped, sent with every status change.
-// If the status, the rider or the fee changed since, the change is refused (409 ORDER_CHANGED):
-// a board left open must not undo what a colleague did meanwhile.
-export const orderSeen = z
-  .object({
-    status: z.enum(OrderStatus),
-    riderId: positiveId.nullable(),
-    priceUsd: priceUsd.nullable(),
-  })
-  .strict();
 
 // Body of POST /api/orders/:id/status: moves the order to its next status (see NEXT_STATUSES).
 // What else must be sent depends on the new status. There is no "quote": an order never goes back to it.

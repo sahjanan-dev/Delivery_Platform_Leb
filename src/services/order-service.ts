@@ -218,14 +218,18 @@ export class OrderService {
     return loadOrder(id);
   }
 
-  // POST /api/orders/:id/price: sets the fee of a quote and sends it to the client with a Confirm button
+  // POST /api/orders/:id/price  { priceUsd, seen }
+  // Sets the fee of a quote and sends it to the client with a Confirm button. Refused when the board was old:
+  // "Send again" there would put back the old fee, and the client could confirm it.
   static async setPrice(params: unknown, body: unknown, actor: StaffActor): Promise<OrderChanged> {
     const { id } = orderId.parse(params);
-    const { priceUsd } = setOrderPrice.parse(body);
-    if (!(await OrderRepository.setQuotePrice(id, priceUsd, actor.userId))) {
-      const { status } = await loadOrder(id); // 404 when it does not exist
-      throw new ConflictException(`Order ${id} is "${status}". Only the price of a quote can be set.`);
+    const { priceUsd, seen } = setOrderPrice.parse(body);
+    const before = await loadOrder(id);
+    checkSeen(before, seen);
+    if (before.status !== "quote") {
+      throw new ConflictException(`Order ${id} is "${before.status}". Only the price of a quote can be set.`);
     }
+    if (!(await OrderRepository.setQuotePrice(id, seen, priceUsd, actor.userId))) throw changedSinceSeen(id);
     const order = await loadOrder(id);
     const clientTold =
       order.client && order.priceUsd
