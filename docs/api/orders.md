@@ -74,8 +74,12 @@ Same fields as above except `clientId` and `service`. Only while the order is `q
 ## POST /api/orders/:id/price
 
 ```json
-{ "priceUsd": "6.50" }
+{ "priceUsd": "6.50", "seen": { "status": "quote", "riderId": null, "priceUsd": null } }
 ```
+
+`priceUsd` is the new fee. `seen` is the order as the board showed it, with the fee it had then (`null` when not set).
+If the order is not what `seen` says any more, nothing changes, the client gets no message and the answer is
+409 `ORDER_CHANGED`: an old board must not send an old fee again.
 
 Only for a `quote` (else 409). The client gets the price on WhatsApp with **Confirm** and **No, thanks**.
 

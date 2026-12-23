@@ -65,7 +65,7 @@ export class OrderRoute {
     }
   }
 
-  // POST /api/orders/:id/price  { priceUsd }  (sends the price to the client)
+  // POST /api/orders/:id/price  { priceUsd, seen }  (sends the price to the client)
   static async setPrice(req: Request, { params }: Ctx): Promise<Response> {
     try {
       const actor = await requireStaff(req);
