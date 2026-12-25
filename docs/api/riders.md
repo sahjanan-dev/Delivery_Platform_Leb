@@ -9,6 +9,8 @@
 | GET | `/api/riders/:id` | ADMIN, DISPATCHER | One rider | 200 |
 | PATCH | `/api/riders/:id` | ADMIN | Change a rider, stop them or bring them back | 200 |
 
+Admins use it from the screen `/dispatch/riders`.
+
 A rider is never deleted: their orders point to them. Stop them with `{ "active": false }`.
 Giving an order to a rider is done on the order: see [orders.md](orders.md#post-apiordersidstatus).
 

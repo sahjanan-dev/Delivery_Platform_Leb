@@ -3,7 +3,7 @@ import type { CancelReason, OrderStatus } from "@/app/generated/prisma/enums";
 import type { OrderDetail, OrderWithNames, RiderLink } from "@/types/order-type";
 import type { RiderWithLoad } from "@/types/rider-type";
 
-// What the order board shares: the calls to /api/orders (docs/api/orders.md) and /api/riders
+// What the order board and the riders screen share: the calls to /api/orders (docs/api/orders.md) and /api/riders
 // (docs/api/riders.md), the types of their answers
 // and the words shown for statuses and reasons.
 
@@ -23,15 +23,20 @@ export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError 
 
 // ---------- Calls ----------
 
+// No body -> GET. With a body -> POST, or PATCH when asked.
 // Never throws: no network and an answer that is not JSON become the code "OTHER".
 // Signed out meanwhile -> the login page.
-export async function callApi<T>(url: string, body?: unknown): Promise<ApiResult<T>> {
+export async function callApi<T>(
+  url: string,
+  body?: unknown,
+  method: "POST" | "PATCH" = "POST",
+): Promise<ApiResult<T>> {
   try {
     const res = await fetch(
       url,
       body === undefined
         ? { cache: "no-store" }
-        : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+        : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
     );
     // A full page load, so no order stays in the browser's memory
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination
