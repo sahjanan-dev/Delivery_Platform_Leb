@@ -81,7 +81,7 @@ export type OrderStepBy =
 // What the service sends to give an order to a rider
 export type OrderAssign = {
   riderId: number;
-  riderPayPercent: number; // the rider's share now, copied so later changes don't touch this order
+  riderPayPercent: number; // the rider's share of this order, copied so later changes don't touch it
   riderPayUsd: string | null; // "2.40", null when the order has no price yet
   tokenHash: string; // SHA-256 of the rider's link token
 };

@@ -278,6 +278,11 @@ export class OrderService {
       if (!rider) throw new NotFoundException(`No rider found with the id ${input.riderId}.`);
       if (!rider.active) throw new ConflictException(`${rider.name} is stopped (not active), so they can't get orders.`);
 
+      // The same rider again (they lost the link, for example) keeps the percent this order already has.
+      // Another rider gets their own percent.
+      const riderPayPercent =
+        order.riderId === rider.id && order.riderPayPercent !== null ? order.riderPayPercent : rider.payPercent;
+
       const appUrl = process.env.APP_URL;
       if (!appUrl) throw new Error("APP_URL is not set in .env");
       const token = randomBytes(32).toString("base64url");
@@ -286,8 +291,8 @@ export class OrderService {
         seen,
         {
           riderId: rider.id,
-          riderPayPercent: rider.payPercent,
-          riderPayUsd: riderShare(order.priceUsd, rider.payPercent),
+          riderPayPercent,
+          riderPayUsd: riderShare(order.priceUsd, riderPayPercent),
           tokenHash: hashToken(token),
         },
         actor.userId,
