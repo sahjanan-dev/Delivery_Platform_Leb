@@ -117,7 +117,8 @@ If the order's status, rider or fee is not what `seen` says any more, nothing ch
   fee, to the cent). Changing the rider's percent later never changes this order. Changing the order's fee does.
 - The answer has `riderLink`: `url`, the rider's private page for this order, and `rider`, the rider it was made for.
   Show and send the link with that `rider`, not with the order's rider on screen, which may be older ([rider-order.md](rider-order.md)). **It is shown only this once.** Send it to the
-  rider. Lost it? Give the order to the same rider again: that makes a new link and stops the old one.
+  rider. Lost it? Give the order to the same rider again: that makes a new link and stops the old one. The order keeps
+  the `riderPayPercent` it already had, even when the rider's percent changed since.
 - Giving it to another rider stops the previous rider's link. A picked up order given to another rider is
   `assigned` again: the new rider has to pick it up.
 - `delivered` and `failed` stop the link too.

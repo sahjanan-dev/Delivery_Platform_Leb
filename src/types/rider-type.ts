@@ -15,8 +15,8 @@ import { notEmpty, notEmptyMessage, paginationSchema, phoneSchema } from "@/type
 // ---------- Reusable field rules ----------
 
 const name = z.string().trim().min(1).max(100);
-const payPercent = z.coerce.number().int().min(0).max(100);// z.coerce.number() first converts the input to a number 
-//with Number(value), then checks it.
+// Not coerced: the body is JSON, and z.coerce would turn "" or null into 0 and save a 0% share without an error.
+const payPercent = z.number().int().min(0).max(100);
 
 // ---------- Schemas (validate with .parse) ----------
 
