@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { OrderService } from "@/services/order-service";
 import { RiderService } from "@/services/rider-service";
 import type { StaffActor } from "@/types/actor-types";
+import { requireLocalDatabase } from "./local-database";
 
 // The rider's share is copied into the order when it is given to them, so a new share never changes an old order.
 // Goes through the real services and the database on this computer:  npm test
@@ -64,10 +65,7 @@ async function savedShare(id: number) {
 }
 
 before(async () => {
-  const { hostname } = new URL(process.env.DATABASE_URL ?? "");
-  if (!["localhost", "127.0.0.1", "[::1]"].includes(hostname)) {
-    throw new Error("This is not a database on this computer. The tests are only for local use.");
-  }
+  requireLocalDatabase();
   safeToClean = true;
   process.env.APP_URL ||= "http://localhost:3000"; // needed to make the rider's link
 
@@ -84,7 +82,7 @@ before(async () => {
 
 // Every test starts with the rider at 80%
 beforeEach(async () => {
-  await RiderService.update({ id: riderId }, { payPercent: 80 });
+  await prisma.rider.update({ where: { id: riderId }, data: { payPercent: 80 } });
 });
 
 after(async () => {
@@ -99,7 +97,7 @@ test("a new share counts only for the orders given after it is saved", async () 
   const oldOrder = await givenOrder();
   assert.deepEqual(await savedShare(oldOrder), { percent: 80, usd: "8.00" });
 
-  await RiderService.update({ id: riderId }, { payPercent: 50 });
+  await RiderService.update({ id: riderId }, { payPercent: 50, seen: { payPercent: 80 } });
 
   assert.deepEqual(await savedShare(oldOrder), { percent: 80, usd: "8.00" }, "the old order keeps the old share");
   assert.deepEqual(await savedShare(await givenOrder()), { percent: 50, usd: "5.00" }, "a new order gets the new share");
@@ -111,7 +109,7 @@ test("a new share counts only for the orders given after it is saved", async () 
 
 test("the same rider given the order again keeps its old share, another rider gets their own", async () => {
   const id = await givenOrder();
-  await RiderService.update({ id: riderId }, { payPercent: 50 });
+  await RiderService.update({ id: riderId }, { payPercent: 50, seen: { payPercent: 80 } });
 
   // The rider lost the link, so our staff make a new one
   const seen = { status: "assigned", riderId, priceUsd: "10.00" };

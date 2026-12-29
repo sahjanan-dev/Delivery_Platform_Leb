@@ -1,10 +1,9 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/app/generated/prisma/client";
 import { DatabaseException } from "@/exceptions/database-exception";
-import { NotFoundException } from "@/exceptions/not-found-exception";
 import { UniqueException } from "@/exceptions/unique-exception";
 import { isDatabaseDown, isPrismaError } from "@/exceptions/prisma-exception";
-import type { CreateRiderInput, RiderSummary, RiderWithLoad, UpdateRiderInput } from "@/types/rider-type";
+import type { CreateRiderInput, RiderSeen, RiderSummary, RiderWithLoad, UpdateRiderInput } from "@/types/rider-type";
 
 // riders has no PostGIS column, so the generated Prisma client handles every query.
 // The Telegram columns are never selected here: they come with the Telegram bot.
@@ -33,7 +32,6 @@ export type RiderFilter = { active?: boolean; search?: string };
 
 const toWithLoad = ({ _count, ...rider }: WithLoadRow): RiderWithLoad => ({ ...rider, openOrders: _count.orders });
 
-const notFound = (id: number) => new NotFoundException(`No rider found with the id ${id}.`);
 const phoneTaken = (phone: string) => new UniqueException(`A rider with the phone number ${phone} already exists.`);
 
 function databaseError(err: unknown, action: string): DatabaseException {
@@ -103,12 +101,14 @@ export class RiderRepository {
     }
   }
 
-  // P2025 -> no rider with this id, P2002 -> another rider has this phone number
-  static async update(id: number, data: UpdateRiderInput): Promise<RiderSummary> {
+  // The old values are in the WHERE of the UPDATE itself, so of two edits at the same moment only one is saved.
+  // null -> no rider with this id still has these values (nothing saved)
+  // P2002 -> another rider has this phone number
+  static async update(id: number, seen: RiderSeen, data: UpdateRiderInput): Promise<RiderSummary | null> {
     try {
-      return await prisma.rider.update({ where: { id }, data, select: summarySelect });
+      const [rider] = await prisma.rider.updateManyAndReturn({ where: { ...seen, id }, data, select: summarySelect });
+      return rider ?? null;
     } catch (err) {
-      if (isPrismaError(err, "P2025")) throw notFound(id);
       if (isPrismaError(err, "P2002") && data.phone) throw phoneTaken(data.phone);
       throw databaseError(err, "update the rider");
     }

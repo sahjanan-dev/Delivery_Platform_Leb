@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { notEmpty, notEmptyMessage, paginationSchema } from "@/types/common";
+import { bodyId, notEmpty, notEmptyMessage, paginationSchema, urlId } from "@/types/common";
 import { zoneCodeSchema } from "@/types/zone-types";
 
 // An Address is a place a client saved for pickups / dropoffs:
@@ -22,8 +22,6 @@ const detailsAddress = z.string().trim().min(1).max(500);
 
 // Same rules as Zone.code, so a code that is valid for a zone is valid here
 const zoneCode = zoneCodeSchema.shape.code;
-
-const positiveId = z.coerce.number().int().positive();
 
 // Decimal(9, 6): accept 33.8938 or "33.893800", at most 6 decimals.
 // Kept as a string so no float rounding happens before it reaches Prisma's Decimal.
@@ -61,12 +59,12 @@ const latLngTogetherMessage = {
 
 export const createAddress = z
   .object({
-    clientId: positiveId,
+    clientId: bodyId,
     label: labelAddress.nullable().optional(),
     lat: latAddress.nullable().optional(),
     lng: lngAddress.nullable().optional(),
     zone: zoneCode.nullable().optional(),
-    areaId: positiveId.nullable().optional(),
+    areaId: bodyId.nullable().optional(),
     building: textAddress.nullable().optional(),
     floor: textAddress.nullable().optional(),
     apartment: textAddress.nullable().optional(),
@@ -84,7 +82,7 @@ export const updateAddress = z
     lat: latAddress.nullable(),
     lng: lngAddress.nullable(),
     zone: zoneCode.nullable(),
-    areaId: positiveId.nullable(),
+    areaId: bodyId.nullable(),
     building: textAddress.nullable(),
     floor: textAddress.nullable(),
     apartment: textAddress.nullable(),
@@ -99,14 +97,14 @@ export const updateAddress = z
 // Query string: ?limit=20&offset=0&clientId=7&zone=BEI&areaId=3
 // All filters optional. Results come most recently used first.
 export const listAddress = paginationSchema.extend({
-  clientId: positiveId.optional(),
+  clientId: urlId.optional(),
   zone: zoneCode.optional(),
-  areaId: positiveId.optional(),
+  areaId: urlId.optional(),
 });
 
 // Route params: /api/addresses/:id  (params are strings, so coerce)
 export const addressId = z.object({
-  id: positiveId,
+  id: urlId,
 });
 
 // ---------- Types ----------

@@ -8,6 +8,12 @@ export const paginationSchema = z.object({
   offset: z.coerce.number().int().min(0).default(0),
 });
 
+// An id in a JSON body. Not coerced: z.coerce would turn true into 1, a real id of someone else.
+export const bodyId = z.number().int().positive();
+
+// An id in the URL (route params and query string), where everything is a string: "7" -> 7
+export const urlId = z.coerce.number().int().positive();
+
 // Any phone number, saved as digits with the country code first ("96170123456")
 export const phoneSchema = z.string().transform((v, ctx) => {
   const phone = normalizePhone(v);

@@ -9,7 +9,7 @@ import {
   type PhoneKind,
 } from "@/app/generated/prisma/enums";
 import { normalizePhone } from "@/lib/phone";
-import { notEmpty, notEmptyMessage, paginationSchema, phoneSchema } from "@/types/common";
+import { bodyId, notEmpty, notEmptyMessage, paginationSchema, phoneSchema, urlId } from "@/types/common";
 
 // A Client is a person who orders deliveries, usually reached on WhatsApp:
 //   id                 -> autoincrement Int
@@ -30,7 +30,6 @@ import { notEmpty, notEmptyMessage, paginationSchema, phoneSchema } from "@/type
 const nameClient = z.string().trim().min(1).max(120);
 const titleClient = z.string().trim().min(1).max(20); // "Mr", "Mrs", "Dr"
 const notesClient = z.string().trim().min(1).max(1000);
-const positiveId = z.coerce.number().int().positive();
 
 // ---------- Schemas (validate with .parse) ----------
 
@@ -47,7 +46,7 @@ export const createClient = z
     gender: z.enum(Gender).nullable().optional(),
     language: z.enum(Language).nullable().optional(),
     status: z.enum(ClientStatus).optional(),
-    areaId: positiveId.nullable().optional(),
+    areaId: bodyId.nullable().optional(),
     preferredTime: z.enum(DeliveryTime).nullable().optional(),
     preferredPayment: z.enum(PaymentMethod).nullable().optional(),
     marketingConsent: z.boolean().nullable().optional(),
@@ -65,7 +64,7 @@ export const updateClient = z
     gender: z.enum(Gender).nullable(),
     language: z.enum(Language).nullable(),
     status: z.enum(ClientStatus),
-    areaId: positiveId.nullable(),
+    areaId: bodyId.nullable(),
     preferredTime: z.enum(DeliveryTime).nullable(),
     preferredPayment: z.enum(PaymentMethod).nullable(),
     marketingConsent: z.boolean().nullable(),
@@ -79,7 +78,7 @@ export const updateClient = z
 export const listClient = paginationSchema.extend({
   status: z.enum(ClientStatus).optional(),
   source: z.enum(ClientSource).optional(),
-  areaId: positiveId.optional(),
+  areaId: urlId.optional(),
   search: z.string().trim().min(1).max(120).optional(),
   includeErased: z
     .enum(["true", "false"])
@@ -89,7 +88,7 @@ export const listClient = paginationSchema.extend({
 
 // Route params: /api/clients/:id  (params are strings, so coerce)
 export const clientId = z.object({
-  id: positiveId,
+  id: urlId,
 });
 
 // Route params: /api/clients/by-wa/:waId

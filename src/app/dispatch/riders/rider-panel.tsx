@@ -15,7 +15,9 @@ const HINT = "mt-1 block font-normal text-zinc-600";
 const LANGUAGES: Record<Language, string> = { ar: "Arabic", en: "English", fr: "French" };
 
 export type Notice = { tone: "good" | "bad"; text: string };
-type Fields = Pick<Rider, "name" | "phone" | "language" | "payPercent">;
+const FIELDS = ["name", "phone", "language", "payPercent"] as const;
+type Fields = Pick<Rider, (typeof FIELDS)[number]>;
+type Change = Partial<Fields & { active: boolean }>;
 
 // The same defaults as the database
 const NEW_RIDER: Fields = { name: "", phone: "", language: "ar", payPercent: 80 };
@@ -73,25 +75,25 @@ function EditRider({ id, version, onNotice, onChanged }: Pick<Props, "version" |
   const { data: rider, error } = useLive<Rider>(`/api/riders/${id}`, version);
   const [sending, setSending] = useState(false);
 
-  async function change(body: Partial<Fields> | { active: boolean }, done: string) {
+  // seen: the old values of the changed fields. The server refuses the change if another admin changed them meanwhile.
+  async function change(fields: Change, seen: Change, done: string) {
     onNotice(null);
     setSending(true);
-    const result = await callApi<Rider>(`/api/riders/${id}`, body, "PATCH");
+    const result = await callApi<Rider>(`/api/riders/${id}`, { ...fields, seen }, "PATCH");
     setSending(false);
     onNotice(result.ok ? { tone: "good", text: done } : { tone: "bad", text: result.error.message });
-    if (result.ok) onChanged(); // after a refusal nothing changed, and what was typed stays
+    // After another admin's change, the form starts again from the new details.
+    // After any other refusal nothing changed, and what was typed stays.
+    if (result.ok || result.error.code === "RIDER_CHANGED") onChanged();
   }
 
   // Only the changed fields are sent, so an old screen does not undo what another admin changed
   function save(fields: Fields, start: Fields) {
-    const changed: Partial<Fields> = {
-      ...(fields.name !== start.name && { name: fields.name }),
-      ...(fields.phone !== start.phone && { phone: fields.phone }),
-      ...(fields.language !== start.language && { language: fields.language }),
-      ...(fields.payPercent !== start.payPercent && { payPercent: fields.payPercent }),
-    };
-    if (Object.keys(changed).length === 0) onNotice({ tone: "good", text: "Nothing to save: no detail was changed." });
-    else void change(changed, "Saved.");
+    const changed = FIELDS.filter((field) => fields[field] !== start[field]);
+    const only = (from: Fields): Change => Object.fromEntries(changed.map((field) => [field, from[field]]));
+    const saved = { ...start, phone: start.phone.replace("+", "") }; // the form adds the +
+    if (changed.length === 0) onNotice({ tone: "good", text: "Nothing to save: no detail was changed." });
+    else void change(only(fields), only(saved), "Saved.");
   }
 
   return (
@@ -198,7 +200,7 @@ function RiderForm({ start, submitLabel, sending, onSubmit }: FormProps) {
   );
 }
 
-type StopProps = { rider: Rider; sending: boolean; change: (body: { active: boolean }, done: string) => Promise<void> };
+type StopProps = { rider: Rider; sending: boolean; change: (fields: Change, seen: Change, done: string) => Promise<void> };
 
 function StopRider({ rider, sending, change }: StopProps) {
   const [asking, setAsking] = useState(false);
@@ -211,7 +213,7 @@ function StopRider({ rider, sending, change }: StopProps) {
         <button
           type="button"
           disabled={sending}
-          onClick={() => void change({ active: true }, "The rider is back and can get orders.")}
+          onClick={() => void change({ active: true }, { active: false }, "The rider is back and can get orders.")}
           className={SECONDARY}
         >
           Bring back
@@ -233,7 +235,7 @@ function StopRider({ rider, sending, change }: StopProps) {
             <button
               type="button"
               disabled={sending}
-              onClick={() => void change({ active: false }, "The rider is stopped.")}
+              onClick={() => void change({ active: false }, { active: true }, "The rider is stopped.")}
               className="min-h-11 rounded-lg bg-red-700 px-4 font-bold text-white disabled:opacity-60"
             >
               Yes, stop them
