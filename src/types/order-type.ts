@@ -6,7 +6,7 @@ import {
   ServiceType,
   type ActorType,
 } from "@/app/generated/prisma/enums";
-import { bigintSchema, notEmpty, notEmptyMessage, paginationSchema, phoneSchema } from "@/types/common";
+import { bigintSchema, bodyId, notEmpty, notEmptyMessage, paginationSchema, phoneSchema, urlId } from "@/types/common";
 import { zoneCodeSchema } from "@/types/zone-types";
 
 // An Order is one delivery, from a pickup place to a dropoff place:
@@ -48,7 +48,6 @@ export const EDITABLE_STATUSES: readonly OrderStatus[] = ["quote", "new", "assig
 
 const textOrder = z.string().trim().min(1).max(100); // building, floor, apartment, landmark, recipientName
 const longTextOrder = z.string().trim().min(1).max(500); // details, items, notes, failReason, cancelNote
-const positiveId = z.coerce.number().int().positive();
 
 // Same rules as Zone.code, so a code that is valid for a zone is valid here
 const zoneCode = zoneCodeSchema.shape.code;
@@ -86,11 +85,11 @@ const lbp = (name: string) =>
 //   zone      -> a zone code
 const orderPlace = z
   .object({
-    addressId: positiveId.optional(),
+    addressId: bodyId.optional(),
     lat: z.number().min(-90).max(90).optional(), // plain numbers: orders stores them as Float
     lng: z.number().min(-180).max(180).optional(),
     zone: zoneCode.optional(),
-    areaId: positiveId.optional(),
+    areaId: bodyId.optional(),
     building: textOrder.optional(),
     floor: textOrder.optional(),
     apartment: textOrder.optional(),
@@ -115,7 +114,7 @@ const orderPlace = z
 // Same rules as the order form: a package needs a size, an errand needs items.
 export const createOrder = z
   .object({
-    clientId: positiveId,
+    clientId: bodyId,
     service: z.enum(ServiceType),
     pickup: orderPlace,
     dropoff: orderPlace,
@@ -144,7 +143,7 @@ export const createOrder = z
 export const orderSeen = z
   .object({
     status: z.enum(OrderStatus),
-    riderId: positiveId.nullable(),
+    riderId: bodyId.nullable(),
     priceUsd: priceUsd.nullable(),
   })
   .strict();
@@ -195,7 +194,7 @@ export const riderStep = z.discriminatedUnion("status", [pickedUpStep, delivered
 // Taking an order back from its rider is not here: it has its own endpoint (/take-back).
 export const changeOrderStatus = z.discriminatedUnion("status", [
   z.object({ status: z.literal("new"), seen: orderSeen }).strict(), // confirm a quote for the client
-  z.object({ status: z.literal("assigned"), riderId: positiveId, seen: orderSeen }).strict(),
+  z.object({ status: z.literal("assigned"), riderId: bodyId, seen: orderSeen }).strict(),
   pickedUpStep.extend({ seen: orderSeen }).strict(),
   deliveredStep.extend({ seen: orderSeen }).strict(),
   failedStep.extend({ seen: orderSeen }).strict(),
@@ -225,9 +224,9 @@ export const listOrder = paginationSchema
     status: z.enum(OrderStatus).optional(),
     service: z.enum(ServiceType).optional(),
     needsPrice: z.stringbool().optional(),
-    clientId: positiveId.optional(),
-    riderId: positiveId.optional(),
-    businessId: positiveId.optional(),
+    clientId: urlId.optional(),
+    riderId: urlId.optional(),
+    businessId: urlId.optional(),
     from: z.coerce.date().optional(),
     to: z.coerce.date().optional(),
   })
@@ -235,7 +234,7 @@ export const listOrder = paginationSchema
 
 // Route params: /api/orders/:id  (params are strings, so coerce)
 export const orderId = z.object({
-  id: positiveId,
+  id: urlId,
 });
 
 // ---------- Types ----------

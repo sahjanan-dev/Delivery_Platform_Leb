@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { PhoneKind } from "@/app/generated/prisma/enums";
-import { notEmpty, notEmptyMessage, paginationSchema } from "@/types/common";
+import { bodyId, notEmpty, notEmptyMessage, paginationSchema, urlId } from "@/types/common";
 import { normalizePhone } from "@/lib/phone";
 
 // A ClientPhone is one phone number of a client (a client can have several):
@@ -26,14 +26,13 @@ export const phoneSchema = z.string().transform((v, ctx) => {
 });
 
 const labelPhone = z.string().trim().min(1).max(50);
-const positiveId = z.coerce.number().int().positive();
 
 // ---------- Schemas (validate with .parse) ----------
 
 // isPrimary not sent -> false (database default)
 export const createClientPhone = z
   .object({
-    clientId: positiveId,
+    clientId: bodyId,
     phone: phoneSchema,
     kind: z.enum(PhoneKind),
     isPrimary: z.boolean().optional(),
@@ -55,13 +54,13 @@ export const updateClientPhone = z
 
 // Query string: ?limit=20&offset=0&clientId=7&kind=mobile
 export const listClientPhone = paginationSchema.extend({
-  clientId: positiveId.optional(),
+  clientId: urlId.optional(),
   kind: z.enum(PhoneKind).optional(),
 });
 
 // Route params: /api/client-phones/:id  (params are strings, so coerce)
 export const clientPhoneId = z.object({
-  id: positiveId,
+  id: urlId,
 });
 
 // ---------- Types ----------
