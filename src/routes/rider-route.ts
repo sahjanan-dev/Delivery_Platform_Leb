@@ -59,7 +59,7 @@ export class RiderRoute {
     }
   }
 
-  // PATCH /api/riders/:id  { name?, phone?, active?, language?, payPercent? }
+  // PATCH /api/riders/:id  { name?, phone?, active?, language?, payPercent?, seen }
   static async update(req: Request, { params }: Ctx): Promise<Response> {
     try {
       await requireAdmin(req);

@@ -1,4 +1,5 @@
 import { RiderRepository } from "@/repository/rider-repository";
+import { ConflictException } from "@/exceptions/conflict-exception";
 import { NotFoundException } from "@/exceptions/not-found-exception";
 import type { Paginated } from "@/types/common";
 import {
@@ -36,11 +37,19 @@ export class RiderService {
     return RiderRepository.create(createRider.parse(body));
   }
 
-  // PATCH /api/riders/:id
+  // PATCH /api/riders/:id  (the body has "seen": the old values, see updateRider)
   // Stopping a rider (active: false) does not take their open orders away: the dispatcher gives those
   // to another rider on the order board.
   static async update(params: unknown, body: unknown): Promise<RiderSummary> {
     const { id } = riderId.parse(params);
-    return RiderRepository.update(id, updateRider.parse(body));
+    const { seen, ...fields } = updateRider.parse(body);
+    const saved = await RiderRepository.update(id, seen, fields);
+    if (saved) return saved;
+
+    const rider = await this.getById({ id }); // 404 when there is no such rider
+    throw new ConflictException(
+      `${rider.name} was changed by someone else meanwhile. Look at the details again before you retry.`,
+      "RIDER_CHANGED",
+    );
   }
 }

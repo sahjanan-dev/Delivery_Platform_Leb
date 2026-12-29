@@ -44,7 +44,14 @@ Each rider has `openOrders`: how many orders they have right now (`assigned` or 
 
 ## PATCH /api/riders/:id
 
+```json
+{ "payPercent": 70, "seen": { "payPercent": 80 } }
+```
+
 Any of `name`, `phone`, `active`, `language`, `payPercent`. At least one.
+
+`seen` is required: the old value of every field you change, as the API gave it. If another admin changed one of them
+meanwhile, nothing is saved (409 `RIDER_CHANGED`). Two admins changing different fields do not block each other.
 
 Stopping a rider does not take their open orders away: give those to another rider on the order board.
 
@@ -55,3 +62,4 @@ Stopping a rider does not take their open orders away: give those to another rid
 | 400 | `VALIDATION` | A field is missing or wrong |
 | 404 | `NOT_FOUND` | No such rider |
 | 409 | `UNIQUE_CONSTRAINT` | Another rider has this phone number |
+| 409 | `RIDER_CHANGED` | A field you change was changed by someone else since you loaded it |

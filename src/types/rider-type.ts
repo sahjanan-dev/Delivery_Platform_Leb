@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Language } from "@/app/generated/prisma/enums";
-import { notEmpty, notEmptyMessage, paginationSchema, phoneSchema } from "@/types/common";
+import { notEmptyMessage, paginationSchema, phoneSchema } from "@/types/common";
 
 // A Rider delivers orders:
 //   name       -> what staff and clients see ("Ali")
@@ -30,6 +30,19 @@ export const createRider = z
   })
   .strict();
 
+// The old values of the fields being changed, as the admin's screen showed them (the phone as the API gave it).
+// If one of them changed since, the edit is refused (409 RIDER_CHANGED): two admins must not undo each other.
+const riderSeen = z
+  .object({
+    name: z.string(),
+    phone: z.string(),
+    active: z.boolean(),
+    language: z.enum(Language),
+    payPercent: z.number(),
+  })
+  .partial()
+  .strict();
+
 // Body of PATCH /api/riders/:id. active: false stops a rider; true brings them back.
 export const updateRider = z
   .object({
@@ -40,8 +53,13 @@ export const updateRider = z
     payPercent,
   })
   .partial()
+  .extend({ seen: riderSeen })
   .strict()
-  .refine(notEmpty, notEmptyMessage);
+  .refine((body) => Object.keys(body).some((field) => field !== "seen"), notEmptyMessage)
+  .refine(({ seen, ...fields }) => Object.keys(fields).every((field) => field in seen), {
+    message: "seen must have the old value of every field that changes",
+    path: ["seen"],
+  });
 
 // Query string: ?limit=20&offset=0&active=true&search=ali
 // search looks in the name and the phone number.
@@ -58,7 +76,8 @@ export const riderId = z.object({
 // ---------- Types ----------
 
 export type CreateRiderInput = z.infer<typeof createRider>;
-export type UpdateRiderInput = z.infer<typeof updateRider>;
+export type RiderSeen = z.infer<typeof riderSeen>;
+export type UpdateRiderInput = Omit<z.infer<typeof updateRider>, "seen">;
 export type ListRidersQuery = z.infer<typeof listRider>;
 export type RiderId = z.infer<typeof riderId>;
 
