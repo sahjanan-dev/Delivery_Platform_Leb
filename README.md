@@ -133,5 +133,8 @@ staff can finish it without a photo only by writing why. To try the camera from 
 
 ## Not done yet
 
-- WhatsApp is built, but not tested with real messages: we are waiting for Meta's approval.
+- WhatsApp is built and tested with signed test messages (`src/tests/whatsapp-order.test.ts`), but not with a real number:
+  we are waiting for Meta's approval.
+- A client with a WhatsApp username may reach us without a phone number (Meta sends a user id instead). The bot refuses
+  such a message for now.
 - The database already has tables for businesses, shifts and Telegram. Nothing uses them yet.

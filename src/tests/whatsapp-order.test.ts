@@ -1,0 +1,424 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, before, beforeEach, mock, test, type TestContext } from "node:test";
+import { prisma } from "@/lib/prisma";
+import { OrderFormRoute } from "@/routes/orderForm-route";
+import { RiderOrderRoute } from "@/routes/riderOrder-route";
+import { WhatsappRoute } from "@/routes/whatsapp-route";
+import { OrderService } from "@/services/order-service";
+import type { StaffActor } from "@/types/actor-types";
+import { requireLocalDatabase } from "./local-database";
+
+// The bot, tested without Meta: each message is the JSON WhatsApp sends to our webhook, signed with a test secret,
+// and goes through the real HTTP handler. Nothing leaves this computer: a fake Meta gets what the bot answers.
+// To read the conversation of the full order:  npx tsx --test src/tests/whatsapp-order.test.ts
+
+const CLIENT_PHONE = "96100000303"; // no Lebanese number starts with 00 after 961
+const RIDER_PHONE = "96100000404";
+const SECRET = "test-app-secret";
+const OUR_NUMBER = "96100000000";
+
+const staff: StaffActor = {
+  type: "USER",
+  userId: "test-whatsapp-order",
+  name: "Test Staff",
+  role: "DISPATCHER",
+  businessId: null,
+  sessionId: "test-whatsapp-order",
+  impersonatedBy: null,
+};
+
+// ---------- The fake Meta ----------
+
+type Sent = {
+  to: string;
+  type: string;
+  text?: { body: string };
+  interactive?: {
+    type: string;
+    body: { text: string };
+    action: {
+      buttons?: { reply: { id: string; title: string } }[];
+      parameters?: { display_text: string; url: string };
+    };
+  };
+};
+let sent: Sent[] = []; // what the client would see on their phone, oldest first
+let metaIsDown = false;
+let counter = 0;
+const unique = () => `${process.pid}-${Date.now()}-${++counter}`;
+
+async function fakeMeta(url: string | URL | Request, init?: RequestInit): Promise<Response> {
+  assert.match(String(url), /^https:\/\/graph\.facebook\.com\/v[\d.]+\/test-number-id\/messages$/);
+  assert.equal(new Headers(init?.headers).get("authorization"), "Bearer test-token");
+  if (metaIsDown) return Response.json({ error: { message: "Service unavailable", code: 2 } }, { status: 503 });
+  const message = JSON.parse(String(init?.body)) as Sent;
+  // Meta refuses a message that breaks these limits
+  const buttons = message.interactive?.action.buttons ?? [];
+  assert.ok(buttons.length <= 3);
+  for (const { reply } of buttons) assert.ok(reply.title.length <= 20 && reply.id.length <= 256, reply.title);
+  assert.ok((message.interactive?.action.parameters?.display_text.length ?? 0) <= 20);
+  sent.push(message);
+  return Response.json({ messaging_product: "whatsapp", messages: [{ id: `wamid.test-out-${unique()}` }] });
+}
+
+const textOf = (message: Sent) => message.text?.body ?? message.interactive?.body.text ?? "";
+
+// The answer to the last message: exactly one, to our client
+function answer(): Sent {
+  assert.equal(sent.length, 1, "the bot sent one message");
+  assert.equal(sent[0].to, CLIENT_PHONE);
+  return sent[0];
+}
+
+function buttonId(message: Sent, title: string): string {
+  const button = message.interactive?.action.buttons?.find((b) => b.reply.title === title);
+  assert.ok(button, `the message has a "${title}" button`);
+  return button.reply.id;
+}
+
+// ---------- What WhatsApp sends us ----------
+
+const envelope = (value: object) => ({
+  object: "whatsapp_business_account",
+  entry: [
+    {
+      id: "100000000000000",
+      changes: [
+        {
+          field: "messages",
+          value: {
+            messaging_product: "whatsapp",
+            metadata: { display_phone_number: OUR_NUMBER, phone_number_id: "test-number-id" },
+            ...value,
+          },
+        },
+      ],
+    },
+  ],
+});
+
+const inbound = (content: object) =>
+  envelope({
+    contacts: [{ profile: { name: "Rana" }, wa_id: CLIENT_PHONE }],
+    messages: [
+      { from: CLIENT_PHONE, id: `wamid.test-in-${unique()}`, timestamp: String(Math.floor(Date.now() / 1000)), ...content },
+    ],
+  });
+
+const text = (body: string) => inbound({ type: "text", text: { body } });
+const tap = (id: string, title: string) =>
+  inbound({ type: "interactive", interactive: { type: "button_reply", button_reply: { id, title } } });
+
+// Posts it to the webhook. The answers of the message before are forgotten first.
+function post(payload: object, secret = SECRET): Promise<Response> {
+  sent = [];
+  const body = JSON.stringify(payload);
+  const signature = createHmac("sha256", secret).update(body, "utf8").digest("hex");
+  return WhatsappRoute.receive(
+    new Request("http://localhost/api/whatsapp/webhook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Hub-Signature-256": `sha256=${signature}` },
+      body,
+    }),
+  );
+}
+
+async function says(payload: object): Promise<void> {
+  assert.equal((await post(payload)).status, 200);
+}
+
+const saved = () => prisma.waMessage.count({ where: { waId: CLIENT_PHONE } });
+
+// ---------- Steps ----------
+
+const places = {
+  pickup: { lat: 33.8959, lng: 35.4786, building: "Test building" },
+  dropoff: { lat: 33.9808, lng: 35.6178, landmark: "Near the old souk" }, // Jounieh
+};
+
+// Opens the link the bot sent and submits the form. Returns the order's id.
+async function fillForm(message: Sent, details: object): Promise<number> {
+  const url = message.interactive?.action.parameters?.url ?? "";
+  assert.match(url, /\/o\/[\w-]+$/);
+  const token = url.split("/o/")[1];
+  const params = { params: Promise.resolve({ token }) };
+  assert.equal((await OrderFormRoute.getByToken(new Request(url), params)).status, 200);
+
+  // The link is a secret: our log of messages must not have it
+  const rows = await prisma.waMessage.findMany({ where: { waId: CLIENT_PHONE }, select: { payload: true } });
+  assert.ok(!JSON.stringify(rows).includes(token), "the link's token is not saved");
+
+  sent = [];
+  const res = await OrderFormRoute.submit(
+    new Request(url, { method: "POST", body: JSON.stringify({ ...places, ...details }) }),
+    params,
+  );
+  const quote = await res.json();
+  assert.equal(res.status, 201, JSON.stringify(quote));
+  assert.equal(quote.quoteSent, true);
+  return quote.orderId;
+}
+
+async function seenNow(id: number) {
+  const { status, riderId, priceUsd } = await OrderService.getById({ id });
+  return { status, riderId, priceUsd };
+}
+
+// Our staff set the fee, and the client gets it. Returns the message.
+async function setPrice(id: number, priceUsd: string): Promise<Sent> {
+  sent = [];
+  const { clientTold } = await OrderService.setPrice({ id }, { priceUsd, seen: await seenNow(id) }, staff);
+  assert.equal(clientTold, true);
+  return answer();
+}
+
+// A Buy & bring order with its fee, waiting for the client's answer
+async function quoted(): Promise<{ id: number; message: Sent }> {
+  await says(tap("buy_bring", "Buy & bring"));
+  const id = await fillForm(answer(), { items: "2 boxes of Panadol" });
+  return { id, message: await setPrice(id, "5") };
+}
+
+const statusOf = async (id: number) => (await OrderService.getById({ id })).status;
+
+// ---------- Setup ----------
+
+const ENV = {
+  WHATSAPP_APP_SECRET: SECRET,
+  WHATSAPP_ACCESS_TOKEN: "test-token",
+  WHATSAPP_PHONE_NUMBER_ID: "test-number-id",
+  APP_URL: "http://localhost:3000",
+};
+let riderId = 0;
+let safeToClean = false;
+let dir = ""; // the rider's photos
+
+async function removeMessagesAndClient(): Promise<void> {
+  const where = { client: { waId: CLIENT_PHONE } };
+  const ids = (await prisma.order.findMany({ where, select: { id: true } })).map((o) => o.id);
+  await prisma.deliveryProof.deleteMany({ where: { orderId: { in: ids } } });
+  await prisma.waMessage.deleteMany({ where: { waId: CLIENT_PHONE } });
+  await prisma.order.deleteMany({ where });
+  await prisma.client.deleteMany({ where: { waId: CLIENT_PHONE } }); // with their conversation and forms
+}
+
+async function removeTestData(): Promise<void> {
+  await removeMessagesAndClient();
+  await prisma.rider.deleteMany({ where: { phone: RIDER_PHONE } });
+  await prisma.user.deleteMany({ where: { id: staff.userId } });
+}
+
+before(async () => {
+  requireLocalDatabase();
+  safeToClean = true;
+  Object.assign(process.env, ENV);
+  dir = mkdtempSync(path.join(tmpdir(), "proofs-"));
+  process.env.PROOF_DIR = dir;
+  mock.method(globalThis, "fetch", fakeMeta);
+
+  await removeTestData(); // left by a run that was stopped halfway
+  await prisma.user.create({
+    data: { id: staff.userId, name: staff.name, email: "whatsapp-order@test.invalid", role: "DISPATCHER" },
+  });
+  riderId = (await prisma.rider.create({ data: { phone: RIDER_PHONE, name: "Test Rider" } })).id;
+});
+
+// Every test starts with a number that never wrote to us
+beforeEach(async () => {
+  await removeMessagesAndClient();
+  sent = [];
+  metaIsDown = false;
+});
+
+after(async () => {
+  try {
+    if (safeToClean) await removeTestData();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  } finally {
+    mock.restoreAll();
+    await prisma.$disconnect();
+  }
+});
+
+// The server logs these errors, which are expected in the test
+const quiet = (t: TestContext) => t.mock.method(console, "error", () => {});
+
+// ---------- Tests ----------
+
+for (const [service, title, details] of [
+  ["send_package", "Send a package", { size: "S" }],
+  ["buy_bring", "Buy & bring", { items: "2 boxes of Panadol" }],
+] as const) {
+  test(`one full order from "hi" to delivered: ${title}`, async (t) => {
+    const show = (who: string, words: string) => t.diagnostic(`${who}: ${words.replace(/\s*\n\s*/g, " | ")}`);
+    const bot = () => {
+      const message = answer();
+      const { buttons, parameters } = message.interactive?.action ?? {};
+      const titles = buttons?.map((b) => b.reply.title) ?? (parameters ? [parameters.display_text] : []);
+      show("Bot   ", `${textOf(message)} ${titles.map((words) => `[${words}]`).join(" ")}`);
+      return message;
+    };
+
+    show("Client", "hi");
+    await says(text("hi"));
+    const menu = bot();
+    assert.match(textOf(menu), /^Hi Rana/);
+    assert.equal(buttonId(menu, title), service);
+
+    show("Client", `taps [${title}]`);
+    await says(tap(buttonId(menu, title), title));
+    const id = await fillForm(bot(), details);
+    show("Client", "fills in the form");
+    let quote = bot();
+
+    // Buy & bring always waits for our staff. A package too, when its trip has no price in this database.
+    if ((await OrderService.getById({ id })).priceUsd === null) {
+      assert.match(textOf(quote), /will send you the price/);
+      show("Staff ", "set the fee to $7");
+      quote = await setPrice(id, "7");
+      bot();
+    }
+    assert.match(textOf(quote), /Delivery fee: \$\d+\.\d\d/);
+    assert.equal(await statusOf(id), "quote");
+
+    show("Client", "taps [Confirm]");
+    await says(tap(buttonId(quote, "Confirm"), "Confirm"));
+    assert.match(textOf(bot()), /is confirmed/);
+    assert.equal(await statusOf(id), "new");
+
+    const { riderLink } = await OrderService.changeStatus(
+      { id },
+      { status: "assigned", riderId, seen: await seenNow(id) },
+      staff,
+    );
+    show("Staff ", "give the order to the rider");
+    const params = { params: Promise.resolve({ token: riderLink!.url.split("/r/")[1] }) };
+    const step = (body: BodyInit) =>
+      RiderOrderRoute.changeStatus(new Request("http://localhost/", { method: "POST", body }), params);
+    assert.equal((await step(JSON.stringify({ status: "picked_up" }))).status, 200);
+    show("Rider ", "picked it up");
+
+    const form = new FormData();
+    const { lat, lng } = places.dropoff;
+    form.set("step", JSON.stringify({ status: "delivered", location: { lat, lng, accuracyM: 10 } }));
+    form.set("photo", new Blob([new Uint8Array(readFileSync("src/scripts/demo-photo.jpg"))]), "proof.jpg");
+    assert.equal((await step(form)).status, 200);
+    show("Rider ", "delivered, with the photo and the location");
+
+    const order = await OrderService.getById({ id });
+    assert.equal(order.status, "delivered");
+    assert.equal(order.proof?.hasPhoto, true);
+    assert.equal(order.client?.waId, CLIENT_PHONE);
+    const history = order.events.filter((e) => e.type !== "priced").map((e) => `${e.toStatus} by ${e.actorType}`);
+    assert.deepEqual(history, [
+      "quote by CUSTOMER",
+      "new by CUSTOMER",
+      "assigned by USER",
+      "picked_up by RIDER",
+      "delivered by RIDER",
+    ]);
+
+    await says(text("thanks"));
+    buttonId(answer(), title); // the client can order again
+  });
+}
+
+test("a message that Meta did not sign is refused, and nothing is saved", async () => {
+  assert.equal((await post(text("hi"), "another secret")).status, 401);
+  const unsigned = new Request("http://localhost/", { method: "POST", body: JSON.stringify(text("hi")) });
+  assert.equal((await WhatsappRoute.receive(unsigned)).status, 401);
+  assert.equal(sent.length, 0);
+  assert.equal(await saved(), 0);
+});
+
+test("the same message sent twice by Meta is answered once", async () => {
+  const hi = text("hi");
+  await says(hi);
+  answer();
+  await says(hi);
+  assert.equal(sent.length, 0);
+  assert.equal(await saved(), 2, "the message and its answer");
+});
+
+test("when our answer can't be sent, Meta's retry sends it", async (t) => {
+  quiet(t);
+  const hi = text("hi");
+  metaIsDown = true;
+  assert.equal((await post(hi)).status, 500, "not 200, so Meta tries again");
+  metaIsDown = false;
+  await says(hi);
+  answer();
+  await says(hi);
+  assert.equal(sent.length, 0);
+});
+
+test("a photo, a voice note or a location gets the menu, a reaction and a delivery receipt get nothing", async () => {
+  for (const content of [
+    { type: "image", image: { id: "1", mime_type: "image/jpeg", sha256: "x" } },
+    { type: "audio", audio: { id: "2", mime_type: "audio/ogg; codecs=opus", voice: true } },
+    { type: "location", location: { latitude: 33.89, longitude: 35.48 } },
+  ]) {
+    await says(inbound(content));
+    buttonId(answer(), "Send a package");
+  }
+  await says(inbound({ type: "reaction", reaction: { message_id: "wamid.x", emoji: "👍" } }));
+  assert.equal(sent.length, 0);
+
+  const status = { id: "wamid.x", status: "delivered", timestamp: "1", recipient_id: CLIENT_PHONE };
+  await says(envelope({ statuses: [status] }));
+  assert.equal(sent.length, 0);
+});
+
+test("Confirm counts only for the price the client saw", async () => {
+  const { id, message: old } = await quoted();
+  await setPrice(id, "8");
+
+  await says(tap(buttonId(old, "Confirm"), "Confirm"));
+  const again = answer();
+  assert.match(textOf(again), /price has changed[\s\S]*\$8\.00/);
+  assert.equal(await statusOf(id), "quote");
+
+  await says(tap(buttonId(again, "Confirm"), "Confirm"));
+  assert.equal(await statusOf(id), "new");
+
+  // Tapping an old button after that changes nothing
+  await says(tap(buttonId(old, "No, thanks"), "No, thanks"));
+  assert.match(textOf(answer()), /already confirmed/);
+  assert.equal(await statusOf(id), "new");
+});
+
+test('"No, thanks" cancels the order', async () => {
+  const { id, message } = await quoted();
+  await says(tap(buttonId(message, "No, thanks"), "No, thanks"));
+  assert.match(textOf(answer()), /is cancelled/);
+  const order = await OrderService.getById({ id });
+  assert.equal(order.status, "cancelled");
+  assert.equal(order.cancelReason, "client_declined");
+});
+
+test("a client can't confirm the order of someone else", async () => {
+  const other = await prisma.order.findFirst({
+    where: { status: "quote", priceUsd: { not: null }, client: { waId: { not: CLIENT_PHONE } } },
+    select: { id: true, priceUsd: true },
+  });
+  const id = other?.id ?? 999_999_999; // without another quote in the database: an order that does not exist
+  await says(tap(`confirm_order:${id}:${other?.priceUsd?.toFixed(2) ?? "3.00"}`, "Confirm"));
+  buttonId(answer(), "Send a package"); // only the menu
+  if (other) assert.equal(await statusOf(id), "quote");
+});
+
+test('after "Talk to us" the bot is silent, but Confirm still counts', async () => {
+  const { id, message } = await quoted();
+  await says(tap("talk_to_us", "Talk to us"));
+  assert.match(textOf(answer()), /our team will reply/);
+  await says(text("hello?"));
+  assert.equal(sent.length, 0);
+
+  await says(tap(buttonId(message, "Confirm"), "Confirm"));
+  assert.match(textOf(answer()), /is confirmed/);
+  assert.equal(await statusOf(id), "new");
+});
