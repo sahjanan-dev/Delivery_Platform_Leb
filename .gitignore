@@ -44,3 +44,6 @@ src/app/generated/prisma
 
 # local Claude Code config
 .claude/
+
+# riders' photos (PROOF_DIR)
+/storage/

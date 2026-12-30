@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { Language } from "@/app/generated/prisma/enums";
 import type { RiderOrderView, RiderPlace } from "@/types/riderOrder-type";
+import { ProofCamera, type Shot } from "./proof-camera";
 import { errorText, TEXTS, type Texts } from "./texts";
 
 // The rider's page for one order: where to go, whom to call, what to collect, and one big button for the next step.
@@ -14,19 +15,28 @@ type ApiResult = { ok: true; data: Order } | { ok: false; code: string };
 // After these the link can't be used any more
 const FINAL = ["NOT_FOUND", "ORDER_FINISHED", "LINK_STOPPED"];
 
-// Never throws: no network and an answer that is not JSON become the code "OTHER"
-async function callApi(url: string, body?: unknown): Promise<ApiResult> {
+// With a very weak signal a call can hang for ever: after this the rider can try again
+const TIMEOUT_MS = 90_000;
+
+// Never throws: no network, no answer in time and an answer that is not JSON become the code "OTHER"
+// A form (the last step, with its photo) is sent as it is, anything else as JSON.
+async function callApi(url: string, body?: object): Promise<ApiResult> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
+  const request: RequestInit =
+    body === undefined
+      ? { cache: "no-store" }
+      : body instanceof FormData
+        ? { method: "POST", body }
+        : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
   try {
-    const res = await fetch(
-      url,
-      body === undefined
-        ? { cache: "no-store" }
-        : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
-    );
+    const res = await fetch(url, { ...request, signal: abort.signal });
     const data = await res.json();
     return res.ok ? { ok: true, data } : { ok: false, code: data?.error?.code ?? "OTHER" };
   } catch {
     return { ok: false, code: "OTHER" };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -37,6 +47,7 @@ export function RiderOrder({ token }: { token: string }) {
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState<string | null>(null); // an error code
   const [sending, setSending] = useState(false);
+  const [unsent, setUnsent] = useState(false); // the last step did not reach us: the rider can send it again
   const finished = isFinished(order);
 
   const show = useCallback((result: ApiResult) => {
@@ -65,14 +76,21 @@ export function RiderOrder({ token }: { token: string }) {
     };
   }, [url, finished, show]);
 
+  // The page says "delivered" only when the server answers so, and the server does it only once the photo is saved.
+  // Until then the form stays as it is, with its photo, so the rider can send it again when the signal is back.
+  // Sending twice is safe: if the first one did arrive and only its answer was lost, the order is already finished.
   async function send(body: object) {
     setSending(true);
+    setUnsent(false);
+    setError(null);
     const result = await callApi(`${url}/status`, body);
     if (!result.ok && result.code === "CONFLICT") {
       // Show the order as it is now, next to the message
       const now = await callApi(url);
       show(now);
       if (now.ok) setError("CONFLICT");
+    } else if (!result.ok && !FINAL.includes(result.code) && result.code !== "VALIDATION") {
+      setUnsent(true); // no signal, or a problem on our side
     } else show(result);
     setSending(false);
   }
@@ -155,7 +173,7 @@ export function RiderOrder({ token }: { token: string }) {
         </p>
       )}
       {/* key: after each step the buttons start again */}
-      <Steps key={order.status} t={t} order={order} sending={sending} send={send} />
+      <Steps key={order.status} t={t} order={order} sending={sending} unsent={unsent} send={send} />
     </Screen>
   );
 }
@@ -171,26 +189,52 @@ const REASONS = {
 } as const;
 type Reason = keyof typeof REASONS | "other";
 
-type StepsProps = { t: Texts; order: Order; sending: boolean; send: (body: object) => Promise<void> };
+// The last step: what happened as JSON, and the photo next to it
+function withProof(step: object, { photo, location }: Shot): FormData {
+  const form = new FormData();
+  form.set("step", JSON.stringify({ ...step, location }));
+  form.set("photo", photo, "proof.jpg");
+  return form;
+}
 
-function Steps({ t, order, sending, send }: StepsProps) {
+type StepsProps = {
+  t: Texts;
+  order: Order;
+  sending: boolean;
+  unsent: boolean;
+  send: (body: object) => Promise<void>;
+};
+
+// Shown right above the button the rider taps again
+function Unsent({ children }: { children: ReactNode }) {
+  return (
+    <p role="alert" className="rounded-lg bg-red-50 p-3 text-red-800">
+      {children}
+    </p>
+  );
+}
+
+function Steps({ t, order, sending, unsent, send }: StepsProps) {
   const [mode, setMode] = useState<"deliver" | "fail" | null>(null);
 
   if (order.status === "assigned") {
     return (
-      <button
-        type="button"
-        disabled={sending}
-        onClick={() => send({ status: "picked_up" })}
-        className={`${PRIMARY} mt-5`}
-      >
-        {sending ? t.sending : t.pickedUp}
-      </button>
+      <div className="mt-5 space-y-3">
+        {unsent && <Unsent>{t.notSent}</Unsent>}
+        <button
+          type="button"
+          disabled={sending}
+          onClick={() => send({ status: "picked_up" })}
+          className={PRIMARY}
+        >
+          {sending ? t.sending : t.pickedUp}
+        </button>
+      </div>
     );
   }
   const close = () => setMode(null);
-  if (mode === "deliver") return <DeliverForm t={t} order={order} sending={sending} send={send} close={close} />;
-  if (mode === "fail") return <FailForm t={t} sending={sending} send={send} close={close} />;
+  if (mode === "deliver") return <DeliverForm t={t} order={order} sending={sending} unsent={unsent} send={send} close={close} />;
+  if (mode === "fail") return <FailForm t={t} sending={sending} unsent={unsent} send={send} close={close} />;
   return (
     <div className="mt-5 space-y-3">
       <button type="button" onClick={() => setMode("deliver")} className={PRIMARY}>
@@ -212,10 +256,11 @@ const toLatin = (text: string) =>
     .replace(/[\s٬]/g, "");
 
 // The amounts are asked only when there are goods to be paid for. They start as the cash to collect.
-function DeliverForm({ t, order, sending, send, close }: StepsProps & { close: () => void }) {
+function DeliverForm({ t, order, sending, unsent, send, close }: StepsProps & { close: () => void }) {
   const [usd, setUsd] = useState(order.codUsd ?? "");
   const [lbp, setLbp] = useState(order.codLbp ?? "");
   const [bad, setBad] = useState(false);
+  const [shot, setShot] = useState<Shot | null>(null);
   const askCash = order.service === "errand" || order.codUsd !== null || order.codLbp !== null;
 
   function submit(e: FormEvent) {
@@ -224,11 +269,13 @@ function DeliverForm({ t, order, sending, send, close }: StepsProps & { close: (
     const collectedLbp = toLatin(lbp).replace(/,/g, "");
     if (!/^(\d{1,8}(\.\d{1,2})?)?$/.test(collectedUsd) || !/^\d{0,12}$/.test(collectedLbp)) return setBad(true);
     setBad(false);
-    void send({
+    if (!shot) return;
+    const step = {
       status: "delivered",
       ...(collectedUsd && { collectedUsd }),
       ...(collectedLbp && { collectedLbp }),
-    });
+    };
+    void send(withProof(step, shot));
   }
 
   return (
@@ -262,13 +309,15 @@ function DeliverForm({ t, order, sending, send, close }: StepsProps & { close: (
           </div>
         </fieldset>
       )}
+      <ProofCamera t={t} hint={t.photoDelivered} disabled={sending} onShot={setShot} />
       {bad && (
         <p role="alert" className="text-red-800">
           {t.badAmount}
         </p>
       )}
-      <button type="submit" disabled={sending} className={PRIMARY}>
-        {sending ? t.sending : t.confirmDelivered}
+      {unsent && shot && <Unsent>{t.photoKept}</Unsent>}
+      <button type="submit" disabled={sending || !shot} className={PRIMARY}>
+        {sending ? t.sending : shot ? t.confirmDelivered : t.photoNeeded}
       </button>
       <button type="button" disabled={sending} onClick={close} className={SECONDARY}>
         {t.back}
@@ -277,16 +326,17 @@ function DeliverForm({ t, order, sending, send, close }: StepsProps & { close: (
   );
 }
 
-function FailForm({ t, sending, send, close }: Omit<StepsProps, "order"> & { close: () => void }) {
+function FailForm({ t, sending, unsent, send, close }: Omit<StepsProps, "order"> & { close: () => void }) {
   const [reason, setReason] = useState<Reason | null>(null);
   const [text, setText] = useState("");
   const [missing, setMissing] = useState(false);
+  const [shot, setShot] = useState<Shot | null>(null);
 
   function submit(e: FormEvent) {
     e.preventDefault();
     const failReason = reason === "other" ? text.trim() : reason && REASONS[reason];
     setMissing(!failReason);
-    if (failReason) void send({ status: "failed", failReason });
+    if (failReason && shot) void send(withProof({ status: "failed", failReason }, shot));
   }
 
   return (
@@ -316,17 +366,19 @@ function FailForm({ t, sending, send, close }: Omit<StepsProps, "order"> & { clo
           />
         </label>
       )}
+      <ProofCamera t={t} hint={t.photoFailed} disabled={sending} onShot={setShot} />
       {missing && (
         <p role="alert" className="text-red-800">
           {reason === "other" ? t.writeReason : t.reasonNeeded}
         </p>
       )}
+      {unsent && shot && <Unsent>{t.photoKept}</Unsent>}
       <button
         type="submit"
-        disabled={sending}
+        disabled={sending || !shot}
         className="min-h-14 w-full rounded-lg bg-red-700 px-5 text-lg font-bold text-white disabled:opacity-60"
       >
-        {sending ? t.sending : t.confirmFailed}
+        {sending ? t.sending : shot ? t.confirmFailed : t.photoNeeded}
       </button>
       <button type="button" disabled={sending} onClick={close} className={SECONDARY}>
         {t.back}

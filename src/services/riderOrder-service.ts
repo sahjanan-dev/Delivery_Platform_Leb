@@ -1,6 +1,8 @@
 import { OrderAssignmentRepository } from "@/repository/orderAssignment-repository";
 import { OrderRepository } from "@/repository/order-repository";
+import { removeProofFile } from "@/lib/proof-files";
 import { hashToken } from "@/services/order-service";
+import { ProofService } from "@/services/proof-service";
 import { ConflictException } from "@/exceptions/conflict-exception";
 import { GoneException } from "@/exceptions/gone-exception";
 import { NotFoundException } from "@/exceptions/not-found-exception";
@@ -69,8 +71,13 @@ export class RiderOrderService {
   }
 
   // POST /api/rider-orders/:token/status
-  // assigned -> picked_up -> delivered or failed. The last two stop the link.
-  static async changeStatus(params: unknown, body: unknown): Promise<RiderOrderView> {
+  // assigned -> picked_up -> delivered or failed. The last two stop the link, and need a photo and the location.
+  static async changeStatus(
+    params: unknown,
+    body: unknown,
+    photo: Uint8Array | null = null,
+    userAgent: string | null = null,
+  ): Promise<RiderOrderView> {
     const link = await loadLink(params);
     const input = riderStep.parse(body);
     const order = await loadOrder(link.orderId);
@@ -79,10 +86,17 @@ export class RiderOrderService {
     }
 
     const by = { actorType: "RIDER", actorRiderId: link.riderId, assignmentId: link.id } as const;
-    const done =
-      input.status === "picked_up"
-        ? await OrderRepository.markPickedUp(order.id, by)
-        : await OrderRepository.finish(order.id, input, by);
+    let done: boolean;
+    if (input.status === "picked_up") {
+      done = await OrderRepository.markPickedUp(order.id, by);
+    } else {
+      const { location, ...end } = input;
+      // The photo first: when it can't be saved this throws, and the order stays "picked_up"
+      const proof = await ProofService.save(order, location, photo, userAgent);
+      // If this throws, the file stays: the database may have saved the row before the connection was lost
+      done = await OrderRepository.finish(order.id, end, by, proof);
+      if (!done) await removeProofFile(proof.file);
+    }
     // Our staff changed the order meanwhile, or the rider tapped twice
     if (!done) throw new ConflictException("This order was changed meanwhile. Load it again.");
     return toView(await loadOrder(order.id), link.rider.language);

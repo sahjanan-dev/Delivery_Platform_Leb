@@ -7,6 +7,7 @@ import {
   type ActorType,
 } from "@/app/generated/prisma/enums";
 import { bigintSchema, bodyId, notEmpty, notEmptyMessage, paginationSchema, phoneSchema, urlId } from "@/types/common";
+import { proofLocation, type ProofSummary } from "@/types/proof-type";
 import { zoneCodeSchema } from "@/types/zone-types";
 
 // An Order is one delivery, from a pickup place to a dropoff place:
@@ -187,7 +188,15 @@ const deliveredStep = z
 const failedStep = z.object({ status: z.literal("failed"), failReason: longTextOrder }).strict();
 
 // Body of POST /api/rider-orders/:token/status
-export const riderStep = z.discriminatedUnion("status", [pickedUpStep, deliveredStep, failedStep]);
+// The last step needs the rider's location, and a photo which is sent next to it (see riderOrder-route.ts)
+export const riderStep = z.discriminatedUnion("status", [
+  pickedUpStep,
+  deliveredStep.extend({ location: proofLocation }).strict(),
+  failedStep.extend({ location: proofLocation }).strict(),
+]);
+
+// Our staff have no photo to send, so they write why ("the rider's phone died")
+const byStaff = { seen: orderSeen, noProofReason: longTextOrder };
 
 // Body of POST /api/orders/:id/status: moves the order to its next status (see NEXT_STATUSES).
 // What else must be sent depends on the new status. There is no "quote": an order never goes back to it.
@@ -196,8 +205,8 @@ export const changeOrderStatus = z.discriminatedUnion("status", [
   z.object({ status: z.literal("new"), seen: orderSeen }).strict(), // confirm a quote for the client
   z.object({ status: z.literal("assigned"), riderId: bodyId, seen: orderSeen }).strict(),
   pickedUpStep.extend({ seen: orderSeen }).strict(),
-  deliveredStep.extend({ seen: orderSeen }).strict(),
-  failedStep.extend({ seen: orderSeen }).strict(),
+  deliveredStep.extend(byStaff).strict(),
+  failedStep.extend(byStaff).strict(),
   z
     .object({
       status: z.literal("cancelled"),
@@ -288,6 +297,7 @@ export type OrderSummary = {
   riderPayPercent: number | null;
   riderPayUsd: string | null;
   failReason: string | null;
+  noProofReason: string | null; // why our staff finished it without the rider's photo
   cancelReason: CancelReason | null;
   cancelNote: string | null;
   rating: number | null;
@@ -319,8 +329,9 @@ export type OrderEventSummary = {
   createdAt: Date;
 };
 
-// GET /api/orders/:id -> the order with its history, oldest first
+// GET /api/orders/:id -> the order with its history, oldest first, and the rider's proof once it is finished
 export type OrderDetail = OrderWithNames & {
+  proof: ProofSummary | null;
   events: OrderEventSummary[];
 };
 

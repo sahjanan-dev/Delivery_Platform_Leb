@@ -91,6 +91,7 @@ export function OrderPanel({ id, version, onClose, onChanged }: Props) {
       {order && (
         <>
           <Details order={order} />
+          <Proof order={order} />
           {/* key: when the status, the price or the rider changes, the forms start again from the new values */}
           {!isFinished(order) && (
             <Actions
@@ -203,6 +204,79 @@ function Cash({ order }: { order: Order }) {
     </Row>
   );
 }
+
+// How the order ended: the rider's photo with the time and the place, or why our staff finished it without one.
+// Orders finished before photos were required have neither.
+const FAR_METERS = 300; // further than this from the drop-off is marked, unless the GPS itself was that unsure
+const CLOCK_GAP_MS = 5 * 60_000;
+
+function Proof({ order }: { order: OrderWithHistory }) {
+  const { proof } = order;
+  if (order.status !== "delivered" && order.status !== "failed") return null;
+  if (!proof) {
+    return (
+      <section className="mt-4 border-t border-zinc-200 pt-4 text-sm">
+        <h3 className="mb-2 font-bold">Proof</h3>
+        <p dir="auto" className="rounded-lg bg-amber-100 p-3 wrap-break-word whitespace-pre-line text-amber-950">
+          <span className="font-bold">No photo.</span> {order.noProofReason ?? "No reason was written."}
+        </p>
+      </section>
+    );
+  }
+
+  const accuracy = Math.round(proof.accuracyM ?? 0);
+  const far = proof.distanceM !== null && proof.distanceM - accuracy > FAR_METERS;
+  const { deviceTime } = proof;
+  const clocksDiffer =
+    deviceTime !== null && Math.abs(Date.parse(proof.takenAt) - Date.parse(deviceTime)) > CLOCK_GAP_MS;
+  const photoUrl = `/api/orders/${order.id}/proof`;
+  return (
+    <section className="mt-4 border-t border-zinc-200 pt-4 text-sm">
+      <h3 className="mb-2 font-bold">Proof</h3>
+      {proof.hasPhoto ? (
+        <a href={photoUrl} target="_blank" rel="noopener noreferrer">
+          {/* A private photo behind the login: next/image would fetch it without the cookie */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={photoUrl}
+            alt={`Photo the rider took for order ${order.id}`}
+            className="mb-3 max-h-80 w-full rounded-lg bg-zinc-100 object-contain"
+          />
+        </a>
+      ) : (
+        <p className="mb-3 text-zinc-600">The photo was erased with the client&apos;s personal data.</p>
+      )}
+      <dl className="space-y-3">
+        <Row label="Time">
+          {timeWords(proof.takenAt)}
+          {clocksDiffer && (
+            <span className="-mx-1 block rounded bg-amber-100 px-1 text-amber-950">
+              The phone&apos;s clock said {timeWords(deviceTime)}
+            </span>
+          )}
+        </Row>
+        <Row label="Place">
+          <a
+            href={`https://www.google.com/maps/search/?api=1&query=${proof.lat},${proof.lng}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-emerald-800 underline"
+          >
+            Map
+          </a>
+          {proof.accuracyM !== null && ` (within ${metersWords(accuracy)})`}
+          {proof.distanceM !== null && (
+            <span className={far ? "-mx-1 block rounded bg-amber-100 px-1 font-bold text-amber-950" : "block"}>
+              {metersWords(proof.distanceM)} from the drop-off
+            </span>
+          )}
+        </Row>
+      </dl>
+    </section>
+  );
+}
+
+const metersWords = (meters: number) => (meters < 1000 ? `${meters} m` : `${(meters / 1000).toFixed(1)} km`);
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -497,10 +571,29 @@ function AssignForm({ order, sending, change, close }: FormProps & { order: Orde
   );
 }
 
+// Our staff have no photo to send, so they must say why the rider did not finish the order on their own page
+function NoProofReason({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <label className="block text-sm font-medium">
+      Why is there no photo from the rider?
+      <textarea
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        required
+        maxLength={500}
+        rows={2}
+        placeholder="The rider's phone died"
+        className={INPUT}
+      />
+    </label>
+  );
+}
+
 // The cash collected starts as the cash to collect: our staff change it only when the rider got something else
 function DeliverForm({ order, sending, change, close }: FormProps & { order: Order }) {
   const [usd, setUsd] = useState(order.codUsd ?? "");
   const [lbp, setLbp] = useState(order.codLbp ?? "");
+  const [noProof, setNoProof] = useState("");
 
   function deliver(e: FormEvent) {
     e.preventDefault();
@@ -508,6 +601,7 @@ function DeliverForm({ order, sending, change, close }: FormProps & { order: Ord
     const collectedLbp = lbp.replace(/[\s,]/g, "");
     const body = {
       status: "delivered",
+      noProofReason: noProof.trim(),
       ...(collectedUsd && { collectedUsd }),
       ...(collectedLbp && { collectedLbp }),
     };
@@ -543,6 +637,7 @@ function DeliverForm({ order, sending, change, close }: FormProps & { order: Ord
           />
         </label>
       </div>
+      <NoProofReason value={noProof} onChange={setNoProof} />
       <FormButtons sending={sending} close={close} label="Mark as delivered" />
     </form>
   );
@@ -550,10 +645,12 @@ function DeliverForm({ order, sending, change, close }: FormProps & { order: Ord
 
 function FailForm({ sending, change, close }: FormProps) {
   const [reason, setReason] = useState("");
+  const [noProof, setNoProof] = useState("");
 
   function fail(e: FormEvent) {
     e.preventDefault();
-    void change("status", { status: "failed", failReason: reason.trim() }, "Marked as failed.");
+    const body = { status: "failed", failReason: reason.trim(), noProofReason: noProof.trim() };
+    void change("status", body, "Marked as failed.");
   }
 
   return (
@@ -569,6 +666,7 @@ function FailForm({ sending, change, close }: FormProps) {
           className={INPUT}
         />
       </label>
+      <NoProofReason value={noProof} onChange={setNoProof} />
       <p className="text-sm text-zinc-600">This can&apos;t be undone. To try again, make a new order.</p>
       <FormButtons sending={sending} close={close} label="Mark as failed" danger />
     </form>

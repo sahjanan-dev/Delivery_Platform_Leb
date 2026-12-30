@@ -1,4 +1,5 @@
 import { OrderService } from "@/services/order-service";
+import { ProofService } from "@/services/proof-service";
 import { handleError, json } from "@/exceptions/handle-error";
 import { ForbiddenException } from "@/exceptions/forbidden-exception";
 import { getUserActor } from "@/lib/get-actor";
@@ -50,6 +51,22 @@ export class OrderRoute {
     try {
       await requireStaff(req);
       return json(await OrderService.getById(await params));
+    } catch (err) {
+      return handleError(err);
+    }
+  }
+
+  // GET /api/orders/:id/proof  (the photo the rider took at the door, a JPEG)
+  static async proof(req: Request, { params }: Ctx): Promise<Response> {
+    try {
+      await requireStaff(req);
+      return new Response(await ProofService.getPhoto(await params), {
+        headers: {
+          "Content-Type": "image/jpeg",
+          "Cache-Control": "private, no-store", // a client's door: no copy stays after signing out
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
     } catch (err) {
       return handleError(err);
     }
