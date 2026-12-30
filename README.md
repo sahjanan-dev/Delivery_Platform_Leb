@@ -88,6 +88,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 | `npm start` | Starts the built app |
 | `npm run lint` | Checks the code style |
 | `npm test` | Runs the tests. They need the local database, and refuse any other |
+| `npm run chat` | Starts the app with a pretend WhatsApp at http://localhost:4000, to try the bot by hand. Stop `npm run dev` first |
 | `npm run create-admin` | Makes an admin, or gives an existing user a new password |
 
 ## How the code is organised
