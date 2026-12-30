@@ -7,6 +7,7 @@ For ADMIN and DISPATCHER only (401 when not signed in, 403 for a BUSINESS user).
 | GET | `/api/orders` | List, newest first | 200 |
 | POST | `/api/orders` | Type in an order for a client | 201 |
 | GET | `/api/orders/:id` | One order with its history (`events`) | 200 |
+| GET | `/api/orders/:id/proof` | The rider's photo (a JPEG) | 200 |
 | PATCH | `/api/orders/:id` | Change the details | 200 |
 | POST | `/api/orders/:id/price` | Set the fee of a quote and send it to the client | 200 |
 | POST | `/api/orders/:id/status` | Move the order: confirm, give to a rider, picked up, delivered, failed, cancel | 200 |
@@ -42,6 +43,20 @@ The order, and its history in `events`, oldest first. Each line says who did it:
 `actorType`: `USER` (our staff), `RIDER`, `CUSTOMER` (the client, on WhatsApp or the order form) or `SYSTEM`.
 `actorName` is the staff member's or the rider's name, so staff know whom to ask. It is `null` for the client and
 the system, and when that user or rider was deleted.
+
+`proof` is what the rider sent when they finished the order. It is `null` when no rider did (see `noProofReason`):
+
+```json
+{ "kind": "delivered", "takenAt": "2026-12-30T14:05:03.000Z", "deviceTime": "2026-12-30T14:05:00.000Z",
+  "lat": 33.8871, "lng": 35.5203, "accuracyM": 12, "distanceM": 22, "hasPhoto": true }
+```
+
+`distanceM` is the distance from the drop-off, `null` when the order has no point there. It never blocks the rider.
+
+## GET /api/orders/:id/proof
+
+The photo itself, `image/jpeg`, never cached. 404 when the order has none. Erasing a client's personal data deletes the
+photos of their orders (`hasPhoto: false`); the time and the place stay.
 
 ## POST /api/orders
 
@@ -103,8 +118,8 @@ If the order's status, rider or fee is not what `seen` says any more, nothing ch
 | `{ "status": "new" }` | `quote` with a price | Confirms for the client (they said yes by phone), at the fee in `seen` |
 | `{ "status": "assigned", "riderId": 4 }` | `new`, `assigned`, `picked_up` | Gives it to a rider and answers with their link (see below) |
 | `{ "status": "picked_up" }` | `assigned` | The rider has the goods |
-| `{ "status": "delivered", "collectedUsd": "20", "collectedLbp": 900000 }` | `picked_up` | Delivered. Both amounts optional: the cash the rider collected |
-| `{ "status": "failed", "failReason": "..." }` | `picked_up` | Could not deliver |
+| `{ "status": "delivered", "collectedUsd": "20", "collectedLbp": 900000, "noProofReason": "..." }` | `picked_up` | Delivered. Both amounts optional: the cash the rider collected |
+| `{ "status": "failed", "failReason": "...", "noProofReason": "..." }` | `picked_up` | Could not deliver |
 | `{ "status": "cancelled", "cancelReason": "...", "cancelNote": "..." }` | `quote`, `new`, `assigned`, `picked_up` | Cancels and tells the client. A rider's link stops working |
 
 `cancelReason`: `client_asked`, `client_unreachable`, `duplicate`, `wrong_details`, `no_rider`, `client_declined`,
@@ -123,7 +138,9 @@ If the order's status, rider or fee is not what `seen` says any more, nothing ch
   `assigned` again: the new rider has to pick it up.
 - `delivered` and `failed` stop the link too.
 
-Our staff can do the rider's steps (`picked_up`, `delivered`, `failed`) when the rider calls.
+Our staff can do the rider's steps (`picked_up`, `delivered`, `failed`) when the rider calls. They have no photo to
+send, so `delivered` and `failed` need `noProofReason`: why the rider could not do it on their page (their phone died).
+It is saved on the order, and the board shows "No photo" with it.
 The client is not told about the rider's steps yet: that comes once WhatsApp is tested for real.
 
 ## POST /api/orders/:id/take-back

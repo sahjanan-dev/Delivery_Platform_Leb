@@ -5,6 +5,7 @@ import { NotFoundException } from "@/exceptions/not-found-exception";
 import { UniqueException } from "@/exceptions/unique-exception";
 import { AddressRepository } from "@/repository/address-repository";
 import { ClientPhoneRepository } from "@/repository/clientPhone-repository";
+import { DeliveryProofRepository } from "@/repository/deliveryProof-repository";
 import { isDatabaseDown, isPrismaError } from "@/exceptions/prisma-exception";
 import type { ClientStatus, ClientSource } from "@/app/generated/prisma/enums";
 import type { ClientSummary, ClientWithPhones, CreateClientInput, UpdateClientInput } from "@/types/client-type";
@@ -184,7 +185,8 @@ export class ClientRepository {
 
   // Erases the client's personal data but keeps the row, so past orders still point to a client.
   // waId is unique and required, so it is replaced by "erased-<id>".
-  // Phones and saved addresses are personal data too: their own repositories delete them in the same transaction.
+  // Phones, saved addresses and the riders' photos are personal data too: their own repositories remove them in the
+  // same transaction. The service deletes the photos' files after it.
   static async erase(id: number): Promise<ClientSummary> {
     try {
       return await prisma.$transaction(async (tx) => {
@@ -214,6 +216,7 @@ export class ClientRepository {
         });
         await ClientPhoneRepository.deleteByClientId(id, tx);
         await AddressRepository.deleteByClientId(id, tx);
+        await DeliveryProofRepository.forgetByClientId(id, tx); // photos of their door
         return row;
       });
     } catch (err) {

@@ -26,7 +26,9 @@ npx tsx src/scripts/demo-orders.ts --remove   # removes them
    where the goods go. The app does not follow the goods.
 6. **Read the Cash line of every delivered order.** Yellow = the amount is not what was expected.
 7. **"The order was changed" = stop and look again.** A colleague, the client or the rider was faster.
-8. **Delivered, failed and cancelled are final.** To try again, make a new order.
+8. **A client says the order never came = open the order and look at Proof.** The rider's photo, the time and the place.
+   Finish an order yourself only when the rider can't, and write why there is no photo.
+9. **Delivered, failed and cancelled are final.** To try again, make a new order.
 
 ## Send a package
 
@@ -67,7 +69,7 @@ All are in the tab **All**.
 | P18 | Delivered, $20 of $20 | Nothing. The rider's link says the order is finished |
 | P19 | Delivered, $15 of $20: "$5.00 less" in yellow | Call the rider the same day |
 | P20 | $20 asked, paid 1,790,000 LBP: "$20.00 less" and "1,790,000 LBP more" | Check the rate used. The app does not convert |
-| P21 | Hassan phoned, so staff tapped Picked up and Delivered. The history names Sara and Omar | Do this only when the rider calls |
+| P21 | Hassan phoned, so staff tapped Picked up and Delivered. The history names Sara and Omar, and Proof says "No photo" with the reason | Do this only when the rider calls |
 | P22 | Failed: "Nobody answered" | Call the client. Agree where the package goes |
 | P23 | The second try of P22: a new order | Give to a rider. Write the old order's number in the notes |
 | P24 | The client cancelled while Ali was on the way | Call Ali: his page stops, but he gets no message |
@@ -115,4 +117,5 @@ All are in the tab **All**.
 
 For each case it tries what must be refused, and stops with an error if the app accepts it. For example: a quote
 without a price confirmed (P02), a lost link used (P09), an old board (P12), picked up twice (P15), a delivered order
-cancelled (P18), a failure without a reason (P22), "Other" without a note (E09).
+cancelled or finished without the location (P18), an order finished by staff without saying why there is no photo (P21),
+a failure without a reason (P22), "Other" without a note (E09).

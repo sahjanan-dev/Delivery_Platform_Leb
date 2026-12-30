@@ -14,6 +14,7 @@ import type {
   OrderSeen,
   OrderWithNames,
 } from "@/types/order-type";
+import type { NewProof } from "@/types/proof-type";
 
 // orders has no PostGIS column (lat/lng are plain Float), so the generated Prisma client handles every query.
 // Each change is saved in order_events in the same transaction as the change itself.
@@ -87,9 +88,10 @@ export type OrderAssign = {
 };
 
 // The end of a delivery
-export type OrderFinish =
+export type OrderFinish = { noProofReason?: string } & (
   | { status: "delivered"; collectedUsd?: string; collectedLbp?: bigint }
-  | { status: "failed"; failReason: string };
+  | { status: "failed"; failReason: string }
+);
 
 export type OrderFilter = {
   status?: OrderStatus;
@@ -143,6 +145,7 @@ const withNamesSelect = {
   riderPayPercent: true,
   riderPayUsd: true,
   failReason: true,
+  noProofReason: true,
   cancelReason: true,
   cancelNote: true,
   rating: true,
@@ -156,6 +159,17 @@ const withNamesSelect = {
   pickupArea: { select: { id: true, name: true } },
   dropoffArea: { select: { id: true, name: true } },
 } satisfies Prisma.OrderSelect;
+
+const proofSelect = {
+  kind: true,
+  takenAt: true,
+  deviceTime: true,
+  lat: true,
+  lng: true,
+  accuracyM: true,
+  distanceM: true,
+  file: true,
+} satisfies Prisma.DeliveryProofSelect;
 
 const eventSelect = {
   id: true,
@@ -360,7 +374,7 @@ export class OrderRepository {
     }
   }
 
-  // With its history, oldest first
+  // With its history, oldest first, and the rider's proof
   static async findDetail(id: number): Promise<OrderDetail | null> {
     try {
       const row = await prisma.order.findUnique({
@@ -369,7 +383,13 @@ export class OrderRepository {
       });
       if (!row) return null;
       const { orderevents, ...order } = row;
-      return { ...toWithNames(order), events: orderevents.map(toEvent) };
+      const found = await prisma.deliveryProof.findUnique({ where: { orderId: id }, select: proofSelect });
+      let proof: OrderDetail["proof"] = null;
+      if (found) {
+        const { file, ...rest } = found; // the file's name stays on the server
+        proof = { ...rest, hasPhoto: file !== null };
+      }
+      return { ...toWithNames(order), proof, events: orderevents.map(toEvent) };
     } catch (err) {
       throw databaseError(err, "load this order");
     }
@@ -649,8 +669,9 @@ export class OrderRepository {
 
   // Ends the delivery: "delivered" (with the cash collected) or "failed" (with why).
   // The rider's link stops working once the order is finished: the assignment is revoked ("FINISHED").
+  // A rider's proof is saved in the same transaction. Our staff have none: data.noProofReason says why.
   // false -> the order is not "picked_up" any more
-  static async finish(id: number, data: OrderFinish, by: OrderStepBy): Promise<boolean> {
+  static async finish(id: number, data: OrderFinish, by: OrderStepBy, proof?: NewProof): Promise<boolean> {
     const now = new Date();
     const { status, ...fields } = data;
     const { assignmentId, actor } = eventActor(by);
@@ -669,6 +690,11 @@ export class OrderRepository {
             revokedReason: "FINISHED",
           },
         });
+        if (proof && by.actorType === "RIDER") {
+          await tx.deliveryProof.create({
+            data: { orderId: id, riderId: by.actorRiderId, kind: status, takenAt: now, ...proof },
+          });
+        }
         await tx.orderEvent.create({
           data: {
             orderId: id,

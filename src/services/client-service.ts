@@ -1,4 +1,5 @@
 import { ClientRepository } from "@/repository/client-repository";
+import { ProofService } from "@/services/proof-service";
 import { AreaRepository } from "@/repository/area-repository";
 import { ConflictException } from "@/exceptions/conflict-exception";
 import { NotFoundException } from "@/exceptions/not-found-exception";
@@ -109,14 +110,16 @@ export class ClientService {
   }
 
   // POST /api/clients/:id/erase
-  // Removes the client's personal data (phones and addresses too) but keeps the row for past orders.
+  // Removes the client's personal data (phones, addresses and delivery photos too) but keeps the row for past orders.
   // Erasing a client that was already erased does nothing new and returns it as it is.
   static async erase(params: unknown): Promise<ClientSummary> {
     const { id } = clientId.parse(params);
     const current = await ClientRepository.findById(id);
     if (!current) throw notFound(id);
     if (current.erasedAt) return current; // its phones were deleted, so clientPhones is []
-    return ClientRepository.erase(id);
+    const erased = await ClientRepository.erase(id);
+    await ProofService.removeForgottenFiles();
+    return erased;
   }
 
   // DELETE /api/clients/:id

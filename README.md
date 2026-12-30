@@ -68,6 +68,7 @@ They go in `.env`, which is never committed.
 | `WHATSAPP_PHONE_NUMBER_ID` | Id of our WhatsApp number (not the number itself) |
 | `WHATSAPP_APP_SECRET` | Checks that a webhook call really comes from Meta |
 | `WHATSAPP_VERIFY_TOKEN` | Any string you choose, typed again in Meta's webhook setup |
+| `PROOF_DIR` | Optional: the folder of the riders' photos. Default: `storage/proofs`. On a server, it must be on a disk that survives a new deploy (a Railway volume), or the photos are lost |
 | `WHATSAPP_API_VERSION` | Optional: the version of Meta's API |
 
 The app runs without the WhatsApp variables, but then no message is sent or received.
@@ -119,6 +120,10 @@ quote -> new -> assigned -> picked_up -> delivered or failed
 It can be cancelled at any step before the end, and taken back from its rider (it is `new` again). The full rules
 are in [src/types/order-type.ts](src/types/order-type.ts).
 
+To finish an order, the rider must take a photo on the spot, and it is saved with the time and the phone's location. Our
+staff can finish it without a photo only by writing why. To try the camera from a phone, `APP_URL` must be `https`
+(a tunnel): browsers refuse the camera and the location on a plain `http` address.
+
 ## API docs
 
 - [Orders](docs/api/orders.md)
@@ -129,4 +134,4 @@ are in [src/types/order-type.ts](src/types/order-type.ts).
 ## Not done yet
 
 - WhatsApp is built, but not tested with real messages: we are waiting for Meta's approval.
-- The database already has tables for businesses, shifts, proof of delivery and Telegram. Nothing uses them yet.
+- The database already has tables for businesses, shifts and Telegram. Nothing uses them yet.

@@ -305,7 +305,8 @@ export class OrderService {
       return { order: await loadOrder(id), clientTold: null, riderLink };
     }
 
-    // picked_up, delivered, failed: our staff do it for the rider (when the rider calls, for example)
+    // picked_up, delivered, failed: our staff do it for the rider (when the rider calls, for example).
+    // The last two have no photo then, so the body must say why (noProofReason).
     const by = { actorType: "USER", actorUserId: actor.userId, seen } as const;
     const done =
       input.status === "picked_up"

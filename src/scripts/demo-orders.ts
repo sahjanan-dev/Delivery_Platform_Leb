@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { prisma } from "@/lib/prisma";
+import { removeProofFile } from "@/lib/proof-files";
 import { AppException } from "@/exceptions/app-exception";
 import { AreaRepository } from "@/repository/area-repository";
 import { OrderRepository } from "@/repository/order-repository";
@@ -136,6 +138,19 @@ async function give(id: number, riderId: number): Promise<string> {
   return riderLink.url.split("/r/")[1];
 }
 const rider = (token: string, body: object) => RiderOrderService.changeStatus({ token }, body);
+
+// The rider's last step, with a photo taken about 20 m from the drop-off
+const photo = new Uint8Array(readFileSync(new URL("./demo-photo.jpg", import.meta.url)));
+async function finish(token: string, body: object) {
+  const { dropoff } = await RiderOrderService.getByToken({ token });
+  const location = {
+    lat: dropoff.lat! + 0.0002,
+    lng: dropoff.lng!,
+    accuracyM: 12,
+    deviceTime: new Date().toISOString(),
+  };
+  return RiderOrderService.changeStatus({ token }, { ...body, location }, photo);
+}
 const pickUp = (token: string) => rider(token, { status: "picked_up" });
 
 // The client taps a button under the price
@@ -235,9 +250,9 @@ const CASES: Case[] = [
     run: async () => {
       const id = await typedPackage({ codUsd: "20", codLbp: 900000 });
       const token = await give(id, riders.ali);
-      await refused("CONFLICT", "delivered before it was picked up", () => rider(token, { status: "delivered" }));
+      await refused("CONFLICT", "delivered before it was picked up", () => finish(token, { status: "delivered" }));
       await refused("CONFLICT", "failed before it was picked up", () =>
-        rider(token, { status: "failed", failReason: "Nobody answered" }),
+        finish(token, { status: "failed", failReason: "Nobody answered" }),
       );
       return id;
     },
@@ -345,7 +360,8 @@ const CASES: Case[] = [
       const id = await typedPackage({ codUsd: "20" });
       const token = await give(id, riders.ali);
       await pickUp(token);
-      await rider(token, { status: "delivered", collectedUsd: "20" });
+      await refused("VALIDATION", "delivered without the location", () => rider(token, { status: "delivered" }));
+      await finish(token, { status: "delivered", collectedUsd: "20" });
       await refused("ORDER_FINISHED", "the link after delivery", () => RiderOrderService.getByToken({ token }));
       await refused("CONFLICT", "cancel after delivery", () => cancel(id, "client_asked"));
       return id;
@@ -357,7 +373,7 @@ const CASES: Case[] = [
       const id = await typedPackage({ codUsd: "20" });
       const token = await give(id, riders.ali);
       await pickUp(token);
-      await rider(token, { status: "delivered", collectedUsd: "15" });
+      await finish(token, { status: "delivered", collectedUsd: "15" });
       return id;
     },
   },
@@ -367,7 +383,7 @@ const CASES: Case[] = [
       const id = await typedPackage({ codUsd: "20" });
       const token = await give(id, riders.hassan);
       await pickUp(token);
-      await rider(token, { status: "delivered", collectedLbp: 1790000 });
+      await finish(token, { status: "delivered", collectedLbp: 1790000 });
       return id;
     },
   },
@@ -377,7 +393,10 @@ const CASES: Case[] = [
       const id = await typedPackage();
       await give(id, riders.hassan);
       await staff(id, { status: "picked_up" });
-      await staff(id, { status: "delivered" }, omar);
+      await refused("VALIDATION", "finished by staff without saying why there is no photo", () =>
+        staff(id, { status: "delivered" }, omar),
+      );
+      await staff(id, { status: "delivered", noProofReason: "Hassan's phone died" }, omar);
       return id;
     },
   },
@@ -387,8 +406,8 @@ const CASES: Case[] = [
       const id = await typedPackage();
       const token = await give(id, riders.ali);
       await pickUp(token);
-      await refused("VALIDATION", "failed without a reason", () => rider(token, { status: "failed" }));
-      await rider(token, { status: "failed", failReason: "Nobody answered" });
+      await refused("VALIDATION", "failed without a reason", () => finish(token, { status: "failed" }));
+      await finish(token, { status: "failed", failReason: "Nobody answered" });
       await refused("CONFLICT", "a failed order given again", () => give(id, riders.ali));
       return id;
     },
@@ -497,7 +516,7 @@ const CASES: Case[] = [
       const id = await typedErrand();
       const token = await give(id, riders.ali);
       // The rider has nothing yet, so they can't tap "could not deliver": they call, and our staff cancel
-      await refused("CONFLICT", "failed before buying", () => rider(token, { status: "failed", failReason: "Closed" }));
+      await refused("CONFLICT", "failed before buying", () => finish(token, { status: "failed", failReason: "Closed" }));
       await refused("VALIDATION", '"other" without a note', () => cancel(id, "other"));
       await cancel(id, "other", "The shop is closed");
       return id;
@@ -527,7 +546,7 @@ const CASES: Case[] = [
       const id = await typedErrand();
       const token = await give(id, riders.ali);
       await pickUp(token);
-      await rider(token, { status: "delivered", collectedUsd: "12.75" });
+      await finish(token, { status: "delivered", collectedUsd: "12.75" });
       return id;
     },
   },
@@ -537,7 +556,7 @@ const CASES: Case[] = [
       const id = await typedErrand();
       const token = await give(id, riders.hassan);
       await pickUp(token);
-      await rider(token, { status: "delivered" });
+      await finish(token, { status: "delivered" });
       return id;
     },
   },
@@ -547,7 +566,7 @@ const CASES: Case[] = [
       const id = await typedErrand({ codUsd: "30" });
       const token = await give(id, riders.hassan);
       await pickUp(token);
-      await rider(token, { status: "delivered", collectedUsd: "25" });
+      await finish(token, { status: "delivered", collectedUsd: "25" });
       return id;
     },
   },
@@ -557,7 +576,7 @@ const CASES: Case[] = [
       const id = await typedErrand();
       const token = await give(id, riders.ali);
       await pickUp(token);
-      await rider(token, { status: "failed", failReason: "They refused it" });
+      await finish(token, { status: "failed", failReason: "They refused it" });
       return id;
     },
   },
@@ -576,12 +595,17 @@ const CASES: Case[] = [
 
 async function removeDemo(): Promise<number> {
   const demoClient = { waId: { startsWith: CLIENT_PREFIX } };
-  const [, orders] = await prisma.$transaction([
+  // Proofs are not tied to their order in the database, so they are removed here, with their files
+  const ids = (await prisma.order.findMany({ where: { client: demoClient }, select: { id: true } })).map((o) => o.id);
+  const proofs = await prisma.deliveryProof.findMany({ where: { orderId: { in: ids } }, select: { file: true } });
+  const [, , orders] = await prisma.$transaction([
     prisma.waMessage.deleteMany({ where: demoClient }),
+    prisma.deliveryProof.deleteMany({ where: { orderId: { in: ids } } }),
     prisma.order.deleteMany({ where: { client: demoClient } }), // with their history and links
     prisma.client.deleteMany({ where: demoClient }), // with their forms
     prisma.user.deleteMany({ where: { id: { startsWith: STAFF_PREFIX } } }),
   ]);
+  for (const { file } of proofs) if (file) await removeProofFile(file);
   // A demo rider given to one of your own orders is kept: the database refuses to delete them
   await prisma.rider.deleteMany({
     where: { phone: { startsWith: RIDER_PREFIX }, orders: { none: {} }, OrderAssigments: { none: {} } },

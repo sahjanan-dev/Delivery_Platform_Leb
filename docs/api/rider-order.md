@@ -31,8 +31,30 @@ Both answer with the order as it is now. Answers are never cached (`Cache-Contro
 | Body | Allowed from |
 |---|---|
 | `{ "status": "picked_up" }` | `assigned` |
-| `{ "status": "delivered", "collectedUsd": "20", "collectedLbp": 900000 }` (amounts optional) | `picked_up` |
-| `{ "status": "failed", "failReason": "Nobody answered" }` | `picked_up` |
+| `{ "status": "delivered", "collectedUsd": "20", "collectedLbp": 900000, "location": { ... } }` (amounts optional) + a photo | `picked_up` |
+| `{ "status": "failed", "failReason": "Nobody answered", "location": { ... } }` + a photo | `picked_up` |
+
+### The proof: a photo and the location
+
+`delivered` and `failed` need both, on every order. They are sent as `multipart/form-data`:
+
+| Part | What it is |
+|---|---|
+| `step` | The JSON above, as a text |
+| `photo` | The photo, a JPEG of 5 MB at most |
+
+```json
+{ "lat": 33.8869, "lng": 35.5203, "accuracyM": 12, "deviceTime": "2026-12-30T14:05:00.000Z" }
+```
+
+- `lat` and `lng` are required: where the phone was when the photo was taken. `accuracyM` and `deviceTime` are optional.
+- The time of the proof is our server's clock. The phone's clock (`deviceTime`) is only kept next to it.
+- The page opens the camera itself and offers no way to pick a file. The server can't tell a live photo from an old one:
+  it checks only that a JPEG arrived.
+- Browsers give the camera and the location only to an `https` page (or `localhost`).
+- The order is finished only after the photo is saved. When the upload fails, the order stays `picked_up` and the page
+  keeps the photo, so the rider sends it again when the signal is back. Closing or reloading the page loses the photo.
+- Camera or GPS broken, no internet: the rider calls our staff, who finish the order and write why there is no photo.
 
 `delivered` and `failed` finish the order and stop the link. A rider can't cancel or give the order back:
 they call our staff.
@@ -41,7 +63,9 @@ they call our staff.
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `VALIDATION` | The body is wrong |
+| 400 | `VALIDATION` | The body is wrong, or the location is missing |
+| 400 | `PHOTO_NEEDED` | The last step came without a photo |
+| 400 | `PHOTO_NOT_VALID`, `PHOTO_TOO_BIG` | The photo is not a JPEG, or is over 5 MB |
 | 404 | `NOT_FOUND` | No link has this token |
 | 409 | `CONFLICT` | The step is not allowed now, the rider tapped twice, or our staff changed the order meanwhile |
 | 410 | `ORDER_FINISHED` | The order was delivered or failed |

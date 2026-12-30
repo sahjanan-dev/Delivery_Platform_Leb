@@ -360,6 +360,7 @@ model Order {
   stepChangedAt      DateTime      @default(now()) @map("step_changed_at") @db.Timestamptz(6)
   cancelReason       CancelReason? @map("cancel_reason")
   cancelNote         String?       @map("cancel_note")
+  noProofReason      String?       @map("no_proof_reason") // why our staff finished it without the rider's photo
   riderLinkKey       String        @unique @map("rider_link_key")
 
   @@unique([id, businessId], map: "orders_id_business_uq")
