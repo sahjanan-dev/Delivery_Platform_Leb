@@ -8,8 +8,10 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 //   WHATSAPP_APP_SECRET       -> app secret, used to check the webhook signature
 //   WHATSAPP_VERIFY_TOKEN     -> any string you choose; typed again in Meta's webhook setup
 //   WHATSAPP_API_VERSION      -> optional, Graph API version (default below)
+//   WHATSAPP_API_URL          -> never set it yourself: "npm run chat" uses it to get the messages instead of Meta
 
 const API_VERSION = process.env.WHATSAPP_API_VERSION ?? "v23.0";
+const API_URL = process.env.WHATSAPP_API_URL || "https://graph.facebook.com";
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -49,7 +51,7 @@ async function send(to: string, message: Record<string, unknown>): Promise<SentM
     ...message,
   };
   const res = await fetch(
-    `https://graph.facebook.com/${API_VERSION}/${requireEnv("WHATSAPP_PHONE_NUMBER_ID")}/messages`,
+    `${API_URL}/${API_VERSION}/${requireEnv("WHATSAPP_PHONE_NUMBER_ID")}/messages`,
     {
       method: "POST",
       headers: {
