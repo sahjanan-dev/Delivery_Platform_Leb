@@ -51,7 +51,7 @@ export class ZonePriceRoute {
     }
   }
 
-  // PATCH /api/zone-prices/:fromZone/:toZone  { priceUsd }
+  // PATCH /api/zone-prices/:fromZone/:toZone  { priceUsd, seen: { priceUsd } }
   static async update(req: Request, { params }: Ctx): Promise<Response> {
     try {
       await requireAdmin(req);
