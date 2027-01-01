@@ -3,6 +3,7 @@ import { OrderRepository } from "@/repository/order-repository";
 import { removeProofFile } from "@/lib/proof-files";
 import { hashToken } from "@/services/order-service";
 import { ProofService } from "@/services/proof-service";
+import { WhatsappService } from "@/services/whatsapp-service";
 import { ConflictException } from "@/exceptions/conflict-exception";
 import { GoneException } from "@/exceptions/gone-exception";
 import { NotFoundException } from "@/exceptions/not-found-exception";
@@ -99,6 +100,8 @@ export class RiderOrderService {
     }
     // Our staff changed the order meanwhile, or the rider tapped twice
     if (!done) throw new ConflictException("This order was changed meanwhile. Load it again.");
-    return toView(await loadOrder(order.id), link.rider.language);
+    const moved = await loadOrder(order.id);
+    await WhatsappService.sendStep(input.status, moved); // never throws: the rider's step is saved already
+    return toView(moved, link.rider.language);
   }
 }

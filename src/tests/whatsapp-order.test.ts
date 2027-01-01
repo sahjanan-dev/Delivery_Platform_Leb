@@ -290,24 +290,31 @@ for (const [service, title, details] of [
     assert.match(textOf(bot()), /is confirmed/);
     assert.equal(await statusOf(id), "new");
 
-    const { riderLink } = await OrderService.changeStatus(
+    show("Staff ", "give the order to the rider");
+    sent = [];
+    const { riderLink, clientTold } = await OrderService.changeStatus(
       { id },
       { status: "assigned", riderId, seen: await seenNow(id) },
       staff,
     );
-    show("Staff ", "give the order to the rider");
+    assert.equal(clientTold, true);
+    assert.match(textOf(bot()), /Test Rider will deliver/);
     const params = { params: Promise.resolve({ token: riderLink!.url.split("/r/")[1] }) };
     const step = (body: BodyInit) =>
       RiderOrderRoute.changeStatus(new Request("http://localhost/", { method: "POST", body }), params);
+    sent = [];
     assert.equal((await step(JSON.stringify({ status: "picked_up" }))).status, 200);
     show("Rider ", "picked it up");
+    assert.match(textOf(bot()), /on its way/);
 
     const form = new FormData();
     const { lat, lng } = places.dropoff;
     form.set("step", JSON.stringify({ status: "delivered", location: { lat, lng, accuracyM: 10 } }));
     form.set("photo", new Blob([new Uint8Array(readFileSync("src/scripts/demo-photo.jpg"))]), "proof.jpg");
+    sent = [];
     assert.equal((await step(form)).status, 200);
     show("Rider ", "delivered, with the photo and the location");
+    assert.match(textOf(bot()), /is delivered/);
 
     const order = await OrderService.getById({ id });
     assert.equal(order.status, "delivered");
@@ -326,6 +333,44 @@ for (const [service, title, details] of [
     buttonId(answer(), title); // the client can order again
   });
 }
+
+// A confirmed order, as our staff see it on the board
+async function confirmed(): Promise<number> {
+  const { id, message } = await quoted();
+  await says(tap(buttonId(message, "Confirm"), "Confirm"));
+  sent = [];
+  return id;
+}
+const move = async (id: number, body: object) =>
+  OrderService.changeStatus({ id }, { ...body, seen: await seenNow(id) }, staff);
+
+test("a failed order says sorry, without the rider's own words", async () => {
+  const id = await confirmed();
+  await move(id, { status: "assigned", riderId });
+  await move(id, { status: "picked_up" });
+  sent = [];
+  const { clientTold } = await move(id, { status: "failed", failReason: "client was rude", noProofReason: "phone died" });
+  assert.equal(clientTold, true);
+  assert.match(textOf(answer()), /couldn't deliver/);
+  assert.doesNotMatch(textOf(answer()), /rude/);
+  buttonId(answer(), "Talk to us");
+});
+
+test("a new link for the same rider is not told to the client again", async () => {
+  const id = await confirmed();
+  await move(id, { status: "assigned", riderId });
+  sent = [];
+  assert.equal((await move(id, { status: "assigned", riderId })).clientTold, null);
+  assert.equal(sent.length, 0);
+});
+
+test("when WhatsApp is down the order still moves, and our staff are told to call", async (t) => {
+  quiet(t);
+  const id = await confirmed();
+  metaIsDown = true;
+  assert.equal((await move(id, { status: "assigned", riderId })).clientTold, false);
+  assert.equal(await statusOf(id), "assigned");
+});
 
 test("a message that Meta did not sign is refused, and nothing is saved", async () => {
   assert.equal((await post(text("hi"), "another secret")).status, 401);

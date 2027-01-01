@@ -13,6 +13,9 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 const API_VERSION = process.env.WHATSAPP_API_VERSION ?? "v23.0";
 const API_URL = process.env.WHATSAPP_API_URL || "https://graph.facebook.com";
 
+// The rider and our staff wait for the client's message to leave, so a silent Meta must not block them
+const SEND_TIMEOUT_MS = 10_000;
+
 function requireEnv(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is not set in .env`);
@@ -59,6 +62,7 @@ async function send(to: string, message: Record<string, unknown>): Promise<SentM
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     },
   );
   const data = (await res.json().catch(() => null)) as { messages?: { id: string }[] } | null;

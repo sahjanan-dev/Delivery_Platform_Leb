@@ -244,7 +244,7 @@ export class OrderService {
   //   picked_up, delivered, failed -> our staff do the rider's step for them
   //   cancelled -> cancels any open order, and tells the client
   // Taking an order back from its rider is takeBack below.
-  // The client is not told about the rider's steps yet: that comes once WhatsApp is tested for real.
+  // The client is told about each of the rider's steps on WhatsApp.
   static async changeStatus(params: unknown, body: unknown, actor: StaffActor): Promise<OrderChanged> {
     const { id } = orderId.parse(params);
     const { seen, ...input } = changeOrderStatus.parse(body);
@@ -302,7 +302,10 @@ export class OrderService {
         url: `${appUrl.replace(/\/+$/, "")}/r/${token}`,
         rider: { id: rider.id, name: rider.name, phone: rider.phone }, // the rider this link was made for
       };
-      return { order: await loadOrder(id), clientTold: null, riderLink };
+      const given = await loadOrder(id);
+      // The same rider with a new link: nothing changed for the client
+      const clientTold = order.riderId === rider.id ? null : await WhatsappService.sendStep("assigned", given);
+      return { order: given, clientTold, riderLink };
     }
 
     // picked_up, delivered, failed: our staff do it for the rider (when the rider calls, for example).
@@ -313,7 +316,8 @@ export class OrderService {
         ? await OrderRepository.markPickedUp(id, by)
         : await OrderRepository.finish(id, input, by);
     if (!done) throw changedSinceSeen(id);
-    return { order: await loadOrder(id), clientTold: null };
+    const moved = await loadOrder(id);
+    return { order: moved, clientTold: await WhatsappService.sendStep(input.status, moved) };
   }
 
   // POST /api/orders/:id/take-back  { seen }
