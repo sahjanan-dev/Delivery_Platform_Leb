@@ -115,12 +115,17 @@ export class ZonePriceRepository {
     }
   }
 
-  static async update(key: ZonePriceKey, priceUsd: string): Promise<ZonePriceSummary> {
+  // Saves only if the price is still seenPriceUsd, in one statement, so two admins can't both win.
+  // null -> the price is another one now, or there is none
+  static async update(key: ZonePriceKey, seenPriceUsd: string, priceUsd: string): Promise<ZonePriceSummary | null> {
     try {
-      const row = await prisma.zonePrice.update({ where: byKey(key), data: { priceUsd }, select: summarySelect });
-      return toSummary(row);
+      const [row] = await prisma.zonePrice.updateManyAndReturn({
+        where: { fromZone: key.fromZone, toZone: key.toZone, priceUsd: seenPriceUsd },
+        data: { priceUsd },
+        select: summarySelect,
+      });
+      return row ? toSummary(row) : null;
     } catch (err) {
-      if (isPrismaError(err, "P2025")) throw notFound(key);
       throw databaseError(err, "update the price");
     }
   }

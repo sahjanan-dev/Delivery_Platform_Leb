@@ -11,7 +11,7 @@ There are two services: **send a package**, and **buy & bring** (the rider buys 
 |---|---|---|
 | Client | WhatsApp, then the order form `/o/<token>` | A private link the bot sends, no account |
 | Dispatcher | `/dispatch`: the order board | Email and password |
-| Admin | `/dispatch`, and `/dispatch/riders` to manage riders | Email and password |
+| Admin | `/dispatch`, `/dispatch/riders` to manage riders, and `/dispatch/prices` to change the delivery fees | Email and password |
 | Rider | `/r/<token>`: one order | A private link our staff send, no account |
 
 `/` goes to `/dispatch`.
@@ -53,6 +53,8 @@ You need Node.js 20.9 or newer, and Docker.
    npm run dev
    ```
 
+To add the delivery zones A–E and their prices, run `npm run setup-zones`. The borders are only a sketch for now.
+
 To fill the board with example orders, see [docs/demo-orders.md](docs/demo-orders.md).
 
 ## Environment variables
@@ -90,6 +92,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 | `npm test` | Runs the tests. They need the local database, and refuse any other |
 | `npm run chat` | Starts the app with a pretend WhatsApp at http://localhost:4000, to try the bot by hand. Stop `npm run dev` first |
 | `npm run create-admin` | Makes an admin, or gives an existing user a new password |
+| `npm run setup-zones` | Adds the zones A–E and the proposal's prices to a local database. Keeps what is already there |
 
 ## How the code is organised
 
@@ -129,11 +132,13 @@ staff can finish it without a photo only by writing why. To try the camera from 
 
 - [Orders](docs/api/orders.md)
 - [Riders](docs/api/riders.md)
+- [Zone prices](docs/api/zone-prices.md)
 - [The client's order form](docs/api/order-form.md)
 - [The rider's page](docs/api/rider-order.md)
 
 ## Not done yet
 
+- The borders of the delivery zones are a sketch: they must be confirmed before the prices are used for real clients.
 - WhatsApp is built and tested with signed test messages (`src/tests/whatsapp-order.test.ts`), but not with a real number:
   we are waiting for Meta's approval.
 - A client with a WhatsApp username may reach us without a phone number (Meta sends a user id instead). The bot refuses

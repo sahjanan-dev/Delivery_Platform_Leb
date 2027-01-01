@@ -35,9 +35,11 @@ export const createZonePriceSchema = z
   .strict();
 
 // fromZone and toZone are the key and never change; only the price can.
+// seen: the price as the admin's screen showed it. If another admin changed it meanwhile, nothing is saved.
 export const updateZonePriceSchema = z
   .object({
     priceUsd: priceUsdSchema,
+    seen: z.object({ priceUsd: priceUsdSchema }).strict(),
   })
   .strict();
 

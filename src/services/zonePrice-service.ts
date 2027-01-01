@@ -1,5 +1,6 @@
 import { ZonePriceRepository } from "@/repository/zonePrice-repository";
 import { ZoneRepository } from "@/repository/zone-repository";
+import { ConflictException } from "@/exceptions/conflict-exception";
 import { NotFoundException } from "@/exceptions/not-found-exception";
 import type { Paginated } from "@/types/common";
 import {
@@ -46,11 +47,19 @@ export class ZonePriceService {
     return ZonePriceRepository.create(input);
   }
 
-  // PATCH /api/zone-prices/:fromZone/:toZone
+  // PATCH /api/zone-prices/:fromZone/:toZone  { priceUsd, seen: { priceUsd } }
+  // Orders keep the fee they were made with: only the next ones get the new price.
   static async update(params: unknown, body: unknown): Promise<ZonePriceSummary> {
     const key = zonePriceKeySchema.parse(params);
-    const { priceUsd } = updateZonePriceSchema.parse(body);
-    return ZonePriceRepository.update(key, priceUsd);
+    const { priceUsd, seen } = updateZonePriceSchema.parse(body);
+    const saved = await ZonePriceRepository.update(key, seen.priceUsd, priceUsd);
+    if (saved) return saved;
+
+    const now = await ZonePriceService.getByKey(key); // 404 when there is no price
+    throw new ConflictException(
+      `Another admin changed this price meanwhile: it is $${now.priceUsd} now. Look at it again before you retry.`,
+      "PRICE_CHANGED",
+    );
   }
 
   // DELETE /api/zone-prices/:fromZone/:toZone

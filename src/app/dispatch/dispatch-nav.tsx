@@ -3,12 +3,17 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-// The links at the top of /dispatch. Only admins see "Riders": the page and the API check it again.
+// The links at the top of /dispatch. Only admins see "Riders" and "Prices": the pages and the API check it again.
 export function DispatchNav({ isAdmin }: { isAdmin: boolean }) {
   const pathname = usePathname();
   const links = [
     { href: "/dispatch", label: "Orders" },
-    ...(isAdmin ? [{ href: "/dispatch/riders", label: "Riders" }] : []),
+    ...(isAdmin
+      ? [
+          { href: "/dispatch/riders", label: "Riders" },
+          { href: "/dispatch/prices", label: "Prices" },
+        ]
+      : []),
   ];
   return (
     <nav aria-label="Dispatch" className="flex gap-1 text-sm">

@@ -10,7 +10,8 @@
     "lint": "eslint",
     "test": "tsx --test \"src/tests/**/*.test.ts\"",
     "chat": "tsx src/scripts/whatsapp-chat.ts",
-    "create-admin": "tsx src/scripts/create-admin.ts"
+    "create-admin": "tsx src/scripts/create-admin.ts",
+    "setup-zones": "tsx src/scripts/setup-zones.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.1",
