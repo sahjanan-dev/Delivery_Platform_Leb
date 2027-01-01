@@ -169,14 +169,14 @@ export class ConversationRepository {
   }
 
   // The client's conversation, created on their first message. Also records when they last wrote to us.
+  // receivedAt: when their message came, which can be earlier than now (it waited in the queue).
   // If two first messages race and one gets P2002, the conversation now exists, so it is loaded instead.
-  static async findOrCreate(clientId: number): Promise<ConversationSummary> {
-    const now = new Date();
+  static async findOrCreate(clientId: number, receivedAt: Date): Promise<ConversationSummary> {
     try {
       return await prisma.conversation.upsert({
         where: { clientId },
-        create: { clientId, lastInboundAt: now },
-        update: { lastInboundAt: now, updatedAt: now },
+        create: { clientId, lastInboundAt: receivedAt },
+        update: { lastInboundAt: receivedAt, updatedAt: new Date() },
         select: summarySelect,
       });
     } catch (err) {

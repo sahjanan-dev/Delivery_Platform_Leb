@@ -8,7 +8,11 @@ import { prisma } from "@/lib/prisma";
 import { OrderFormRoute } from "@/routes/orderForm-route";
 import { RiderOrderRoute } from "@/routes/riderOrder-route";
 import { WhatsappRoute } from "@/routes/whatsapp-route";
+import { WaMessageRepository } from "@/repository/waMessage-repository";
+import { ConversationService } from "@/services/conversation-service";
+import { InboxService } from "@/services/inbox-service";
 import { OrderService } from "@/services/order-service";
+import { WhatsappService } from "@/services/whatsapp-service";
 import type { StaffActor } from "@/types/actor-types";
 import { submitOrderForm } from "@/types/orderForm-type";
 import { requireLocalDatabase } from "./local-database";
@@ -114,18 +118,20 @@ const text = (body: string) => inbound({ type: "text", text: { body } });
 const tap = (id: string, title: string) =>
   inbound({ type: "interactive", interactive: { type: "button_reply", button_reply: { id, title } } });
 
-// Posts it to the webhook. The answers of the message before are forgotten first.
-function post(payload: object, secret = SECRET): Promise<Response> {
+// Posts it to the webhook, and waits for the bot to handle it. The answers of the message before are forgotten first.
+async function post(payload: object, secret = SECRET): Promise<Response> {
   sent = [];
   const body = JSON.stringify(payload);
   const signature = createHmac("sha256", secret).update(body, "utf8").digest("hex");
-  return WhatsappRoute.receive(
+  const res = await WhatsappRoute.receive(
     new Request("http://localhost/api/whatsapp/webhook", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Hub-Signature-256": `sha256=${signature}` },
       body,
     }),
   );
+  await InboxService.idle();
+  return res;
 }
 
 async function says(payload: object): Promise<void> {
@@ -482,16 +488,68 @@ test("the same message sent twice by Meta is answered once", async () => {
   assert.equal(await saved(), 2, "the message and its answer");
 });
 
-test("when our answer can't be sent, Meta's retry sends it", async (t) => {
+// The wait before the next try is over
+async function tryAgain(): Promise<void> {
+  const where = { waId: CLIENT_PHONE, direction: "in", processedAt: null };
+  await prisma.waMessage.updateMany({ where, data: { nextAttemptAt: new Date(0) } });
+  assert.ok((await WaMessageRepository.findDueClients(new Date(0))).includes(CLIENT_PHONE));
+  InboxService.wake([CLIENT_PHONE]);
+  await InboxService.idle();
+}
+const open = () => prisma.waMessage.count({ where: { waId: CLIENT_PHONE, direction: "in", processedAt: null } });
+
+test("when our answer can't be sent, we try again later, in order and only once", async (t) => {
   quiet(t);
   const hi = text("hi");
   metaIsDown = true;
-  assert.equal((await post(hi)).status, 500, "not 200, so Meta tries again");
+  assert.equal((await post(hi)).status, 200, "it is saved, so Meta has nothing to send again");
+  await says(text("bonjour")); // waits behind the first one
+  assert.equal(await open(), 2);
+
   metaIsDown = false;
-  await says(hi);
-  answer();
+  await says(hi); // Meta sends it again anyway: it is not time yet
+  assert.equal(sent.length, 0);
+
+  await tryAgain();
+  assert.deepEqual(sent.map((m) => textOf(m).split(" ")[0]), ["Hi", "Bonjour"]);
+  assert.equal(await open(), 0);
   await says(hi);
   assert.equal(sent.length, 0);
+});
+
+test("a message that fails every time goes to our staff, and the next one is not stuck", async (t) => {
+  quiet(t);
+  metaIsDown = true;
+  await says(text("hi"));
+  for (let tries = 1; tries < 5; tries++) {
+    assert.equal(await open(), 1, `after try ${tries}`);
+    await tryAgain();
+  }
+  assert.equal(await open(), 0);
+  const { data } = await ConversationService.listWaiting();
+  assert.equal(data.find((c) => c.waId === CLIENT_PHONE)?.answered, false);
+  const row = await prisma.waMessage.findFirstOrThrow({ where: { waId: CLIENT_PHONE, direction: "in" } });
+  assert.match(row.lastError ?? "", /send failed/);
+});
+
+test("two workers at the same moment answer a message once", async () => {
+  await WhatsappService.saveWebhook(text("hi"));
+  InboxService.wake([CLIENT_PHONE]);
+  InboxService.wake([CLIENT_PHONE]);
+  await InboxService.idle();
+  answer();
+});
+
+test("a message a stopped server left behind is found again", async () => {
+  await WhatsappService.saveWebhook(text("hi"));
+  const due = async (savedBefore: Date) => (await WaMessageRepository.findDueClients(savedBefore)).includes(CLIENT_PHONE);
+  assert.equal(await due(new Date(0)), false, "fresh: the webhook is handling it");
+  assert.equal(await due(new Date(Date.now() + 60_000)), true);
+  // Claimed by a server that then stopped: free again only when the lease is over
+  assert.ok(await WaMessageRepository.claimNext(CLIENT_PHONE, new Date(Date.now() + 60_000)));
+  assert.equal(await due(new Date(Date.now() + 60_000)), false);
+  await tryAgain();
+  answer();
 });
 
 test("a location gets the menu, a reaction and a delivery receipt get nothing", async () => {

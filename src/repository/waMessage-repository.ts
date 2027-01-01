@@ -7,6 +7,7 @@ import { isDatabaseDown, isPrismaError } from "@/exceptions/prisma-exception";
 // wa_messages is the log of every WhatsApp message, in and out.
 // wamid is unique, so saving an inbound message twice is refused (P2002): that is how
 // Meta's webhook retries are recognised and not answered a second time.
+// A message from a client without processedAt is still to handle: these rows are the queue of inbox-service.ts.
 // direction is "in" (client -> us) or "out" (us -> client).
 //
 // Our messages are saved BEFORE they are sent, so a message is never sent without a row:
@@ -16,15 +17,19 @@ import { isDatabaseDown, isPrismaError } from "@/exceptions/prisma-exception";
 // A reply points at the inbound message it answers (replyToId, unique): when Meta retries the webhook,
 // savePending finds the reply already there and returns null, so the client does not get it twice.
 
-export type SaveWaMessage = {
-  wamid: string;
-  direction: "in" | "out";
-  waId: string;
-  type: string;
-  payload: Prisma.InputJsonValue;
-  status?: string | null;
-  processedAt?: Date | null;
-};
+export type SaveInbound = { wamid: string; waId: string; type: string; payload: Prisma.InputJsonValue };
+
+// A message from a client, claimed from the queue. attempts: how many times it failed before.
+const queuedSelect = {
+  id: true,
+  waId: true,
+  payload: true,
+  attempts: true,
+  createdAt: true,
+} satisfies Prisma.WaMessageSelect;
+export type QueuedMessage = Prisma.WaMessageGetPayload<{ select: typeof queuedSelect }>;
+
+const MAX_DUE_CLIENTS = 20; // per sweep
 
 // A message we are about to send. payload is what we mean to send; markSent replaces it with what was sent.
 export type SavePendingWaMessage = {
@@ -44,25 +49,57 @@ function databaseError(err: unknown, action: string): DatabaseException {
 }
 
 export class WaMessageRepository {
-  // Saves an inbound message. Returns its id, or null when this wamid was already saved
-  // and handled (a retry from Meta). A saved but unhandled message (processedAt null, the
-  // last attempt crashed) is returned again so it can be retried.
-  //The return type is number (for row id)| null: null means the message was already handled.
-  static async saveInboundIfNew(data: SaveWaMessage): Promise<number | null> {
+  // Puts a message from a client in the queue. Already there (Meta sent it again) -> nothing changes.
+  static async saveInbound(data: SaveInbound): Promise<void> {
     try {
-      const row = await prisma.waMessage.create({ data, select: { id: true } });
-      return row.id;
+      await prisma.waMessage.create({ data: { ...data, direction: "in" }, select: { id: true } });
     } catch (err) {
       if (!isPrismaError(err, "P2002")) throw databaseError(err, "save the WhatsApp message");
     }
+  }
+
+  // Takes the client's oldest message that is not handled, and keeps others away from it until leaseUntil.
+  // null -> nothing to handle, or the oldest one must wait or is being handled: the later ones wait behind it.
+  static async claimNext(waId: string, leaseUntil: Date): Promise<QueuedMessage | null> {
     try {
-      const existing = await prisma.waMessage.findUnique({
-        where: { wamid: data.wamid },
-        select: { id: true, processedAt: true },
+      const oldest = await prisma.waMessage.findFirst({
+        where: { waId, direction: "in", processedAt: null },
+        orderBy: { id: "asc" },
+        select: queuedSelect,
       });
-      return existing && !existing.processedAt ? existing.id : null;
+      if (!oldest) return null;
+      // The update is the check, so two workers can't both get it
+      const { count } = await prisma.waMessage.updateMany({
+        where: {
+          id: oldest.id,
+          processedAt: null,
+          OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date() } }],
+        },
+        data: { nextAttemptAt: leaseUntil },
+      });
+      return count === 1 ? oldest : null;
     } catch (err) {
-      throw databaseError(err, "load the WhatsApp message");
+      throw databaseError(err, "take the next WhatsApp message");
+    }
+  }
+
+  // The clients with a message to try again, or one saved before savedBefore that nobody took
+  static async findDueClients(savedBefore: Date): Promise<string[]> {
+    try {
+      const rows = await prisma.waMessage.findMany({
+        where: {
+          direction: "in",
+          processedAt: null,
+          OR: [{ nextAttemptAt: { lte: new Date() } }, { nextAttemptAt: null, createdAt: { lt: savedBefore } }],
+        },
+        distinct: ["waId"],
+        orderBy: { id: "asc" },
+        take: MAX_DUE_CLIENTS,
+        select: { waId: true },
+      });
+      return rows.map((row) => row.waId);
+    } catch (err) {
+      throw databaseError(err, "look for waiting WhatsApp messages");
     }
   }
 
@@ -74,15 +111,27 @@ export class WaMessageRepository {
     }
   }
 
-  // Keeps the reason a message could not be handled, for the logs and a later retry.
-  static async markFailed(id: number, error: string): Promise<void> {
+  // It could not be handled: keeps why, and when to try again.
+  static async markFailed(id: number, error: string, nextAttemptAt: Date): Promise<void> {
     try {
       await prisma.waMessage.update({
         where: { id },
-        data: { attempts: { increment: 1 }, lastError: error.slice(0, 2000) },
+        data: { attempts: { increment: 1 }, lastError: error.slice(0, 2000), nextAttemptAt },
       });
     } catch (err) {
-      console.error("[WaMessageRepository] mark the WhatsApp message as  failed:", err);
+      throw databaseError(err, "mark the WhatsApp message as failed");
+    }
+  }
+
+  // It failed too many times: out of the queue, with the reason kept.
+  static async giveUp(id: number, error: string): Promise<void> {
+    try {
+      await prisma.waMessage.update({
+        where: { id },
+        data: { attempts: { increment: 1 }, lastError: error.slice(0, 2000), processedAt: new Date() },
+      });
+    } catch (err) {
+      throw databaseError(err, "take the WhatsApp message out of the queue");
     }
   }
 
