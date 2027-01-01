@@ -62,6 +62,10 @@ export const orderFormToken = z.object({
   token: z.string().min(1).max(100),
 });
 
+// Body of POST /api/order-forms/:token/price: the two pins
+const pin = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).strict();
+export const orderFormPins = z.object({ pickup: pin, dropoff: pin }).strict();
+
 // Body of POST /api/order-forms/:token/submit
 // The rules depend on the service, which is saved on the form (the page does not send it):
 //   submitOrderForm[form.service].parse(body)
@@ -105,6 +109,9 @@ export type OrderFormView = {
   clientName: string | null;
   expiresAt: Date;
 };
+
+// POST /api/order-forms/:token/price -> the fee shown before sending. null when our staff must set it.
+export type OrderFormPrice = { priceUsd: string | null };
 
 // POST /api/order-forms/:token/submit -> the price we offer.
 // priceUsd is a string ("3.00"), like in zone prices, or null when our staff must set the fee:

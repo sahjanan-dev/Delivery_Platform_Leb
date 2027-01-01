@@ -349,6 +349,34 @@ test("a client who can't use the map writes the address, and our staff set the f
   assert.match(textOf(await setPrice(id, "4")), /: Hamra, Bliss street, facing the AUB main gate → Jounieh\n/);
 });
 
+test("the fee shown on the form is the one the client gets, and asking saves nothing", async () => {
+  const askPrice = async (message: Sent, body: object) => {
+    const token = message.interactive!.action.parameters!.url.split("/o/")[1];
+    const req = new Request("http://localhost/", { method: "POST", body: JSON.stringify(body) });
+    return OrderFormRoute.price(req, { params: Promise.resolve({ token }) });
+  };
+  const hamra = { lat: 33.8959, lng: 35.4786 };
+  const jounieh = { lat: 33.9808, lng: 35.6178 };
+  const achrafieh = { lat: 33.8869, lng: 35.5203 };
+
+  await says(tap("send_package", "Send a package"));
+  const link = answer();
+  assert.equal((await askPrice(link, { pickup: hamra })).status, 400);
+  assert.deepEqual(await (await askPrice(link, { pickup: hamra, dropoff: jounieh })).json(), { priceUsd: null });
+  const res = await askPrice(link, { pickup: hamra, dropoff: achrafieh });
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  const shown = (await res.json()).priceUsd;
+  assert.equal(await prisma.order.count({ where: { client: { waId: CLIENT_PHONE } } }), 0);
+
+  const id = await fillForm(link, { size: "S", pickup: hamra, dropoff: achrafieh });
+  assert.equal((await OrderService.getById({ id })).priceUsd, shown);
+  assert.equal((await askPrice(link, { pickup: hamra, dropoff: achrafieh })).status, 410, "the link is used");
+
+  await says(tap("buy_bring", "Buy & bring"));
+  const errand = await askPrice(answer(), { pickup: hamra, dropoff: achrafieh });
+  assert.deepEqual(await errand.json(), { priceUsd: null });
+});
+
 test("a long written address is cut in the price message", async () => {
   await says(tap("send_package", "Send a package"));
   const id = await fillForm(answer(), { size: "S", pickup: { details: `Hamra,\n${"x".repeat(200)}` } });

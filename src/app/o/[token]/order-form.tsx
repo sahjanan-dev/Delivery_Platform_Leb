@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
-import type { OrderFormQuote, OrderFormView } from "@/types/orderForm-type";
+import type { OrderFormPrice, OrderFormQuote, OrderFormView } from "@/types/orderForm-type";
 import type { ParcelSize } from "@/app/generated/prisma/enums";
 import type { Point } from "./map-picker";
 import { errorText, TEXTS, type Texts } from "./texts";
@@ -57,6 +57,31 @@ const filled = (text: string) => text.trim() || undefined;
 // A pin left on the map before choosing to write is not sent: it could be a wrong tap, and would give a wrong fee
 function placeBody({ written, point, ...texts }: Place) {
   return { ...(written ? null : point), ...Object.fromEntries(PLACE_FIELDS.map((field) => [field, filled(texts[field])])) };
+}
+
+// The fee between the two pins, as soon as both are there.
+//   undefined -> still asking, or we couldn't ask: the client gets the price after sending anyway
+//   null      -> our staff will set it
+function useFee(url: string, pickup: Point | null, dropoff: Point | null): string | null | undefined {
+  const pins = pickup && dropoff ? JSON.stringify({ pickup, dropoff }) : null;
+  const [answer, setAnswer] = useState<{ pins: string; priceUsd: string | null } | null>(null);
+
+  useEffect(() => {
+    if (!pins) return;
+    let stale = false;
+    // A short wait, so moving the pin a few times asks once
+    const timer = setTimeout(async () => {
+      const result = await callApi<OrderFormPrice>(`${url}/price`, JSON.parse(pins));
+      if (!stale && result.ok) setAnswer({ pins, priceUsd: result.data.priceUsd });
+    }, 300);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [url, pins]);
+
+  // The answer for an old pin is never shown
+  return answer && answer.pins === pins ? answer.priceUsd : undefined;
 }
 
 export function OrderForm({ token }: { token: string }) {
@@ -120,6 +145,11 @@ function Steps({ url, form }: { url: string; form: OrderFormView }) {
   const [sending, setSending] = useState(false);
   const [quote, setQuote] = useState<OrderFormQuote | null>(null);
   const [closed, setClosed] = useState<string | null>(null); // the link can't be used any more
+
+  // Buy & bring and a written address always wait for our staff, so there is nothing to ask the server
+  const byStaff = errand || pickup.written || dropoff.written;
+  const liveFee = useFee(url, byStaff ? null : pickup.point, byStaff ? null : dropoff.point);
+  const fee = byStaff ? null : liveFee;
 
   function goTo(nextStep: number) {
     setStep(nextStep);
@@ -249,6 +279,23 @@ function Steps({ url, form }: { url: string; form: OrderFormView }) {
           </>
         )}
 
+        {/* On the drop-off step only once the pin gives an answer. aria-live: read aloud when it changes */}
+        <div aria-live="polite">
+          {fee !== undefined && (step === 2 || (step === 1 && !byStaff)) && (
+            <p className="mb-4 flex justify-between gap-3 rounded-lg bg-emerald-50 p-3 font-medium text-emerald-900">
+              {fee === null ? (
+                t.priceLater
+              ) : (
+                <>
+                  <span>{t.fee}</span>
+                  <span dir="ltr" className="font-bold">
+                    ${fee}
+                  </span>
+                </>
+              )}
+            </p>
+          )}
+        </div>
         {error && (
           <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-red-800">
             {error}

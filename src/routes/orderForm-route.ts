@@ -26,6 +26,16 @@ export class OrderFormRoute {
     }
   }
 
+  // POST /api/order-forms/:token/price  -> the fee between two pins, before the form is sent. Saves nothing.
+  // Not a GET: the pins would be in the URL, and URLs end up in logs.
+  static async price(req: Request, { params }: Ctx): Promise<Response> {
+    try {
+      return noStore(json(await OrderFormService.getPrice(await params, await req.json())));
+    } catch (err) {
+      return noStore(handleError(err));
+    }
+  }
+
   // POST /api/order-forms/:token/submit  -> 201 with the quote
   static async submit(req: Request, { params }: Ctx): Promise<Response> {
     try {

@@ -11,9 +11,11 @@ import { NotFoundException } from "@/exceptions/not-found-exception";
 import type { ServiceType } from "@/app/generated/prisma/enums";
 import type { ClientSummary } from "@/types/client-type";
 import {
+  orderFormPins,
   orderFormToken,
   submitOrderForm,
   type OrderFormPlace,
+  type OrderFormPrice,
   type OrderFormQuote,
   type OrderFormLink,
   type OrderFormView,
@@ -92,6 +94,18 @@ export class OrderFormService {
       clientName: form.client.name ?? form.client.profileName,
       expiresAt: form.expiresAt,
     };
+  }
+
+  // POST /api/order-forms/:token/price
+  // Worked out the same way as in submit, so the client sees the fee they will get.
+  static async getPrice(params: unknown, body: unknown): Promise<OrderFormPrice> {
+    const form = await loadOpenForm(params);
+    const { pickup, dropoff } = orderFormPins.parse(body);
+    const [from, to] = await Promise.all([
+      ZoneRepository.findContaining(pickup.lat, pickup.lng),
+      ZoneRepository.findContaining(dropoff.lat, dropoff.lng),
+    ]);
+    return { priceUsd: await automaticPrice(form.service, from?.code, to?.code) };
   }
 
   // POST /api/order-forms/:token/submit
