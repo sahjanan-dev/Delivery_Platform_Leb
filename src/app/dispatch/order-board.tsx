@@ -35,6 +35,7 @@ const TABS = [
   { key: "new", label: "Needs a rider", query: "status=new", empty: "No order is waiting for a rider." },
   { key: "assigned", label: "Assigned", query: "status=assigned", empty: "No rider is on the way to a pickup." },
   { key: "picked_up", label: "Picked up", query: "status=picked_up", empty: "No rider is carrying an order." },
+  { key: "failed", label: "Failed", query: "status=failed", empty: "No order failed." },
   { key: "all", label: "All", query: "", empty: "There are no orders yet." },
 ] as const;
 type Tab = (typeof TABS)[number];
@@ -96,7 +97,8 @@ export function OrderBoard() {
               className="min-h-10 rounded-lg border border-zinc-300 bg-white px-3 text-sm font-medium aria-pressed:border-emerald-700 aria-pressed:bg-emerald-700 aria-pressed:text-white"
             >
               {t.label}
-              {t.key !== "all" && <Count query={t.query} version={version} />}
+              {/* Failed orders stay there, so their number only grows and means no work */}
+              {t.key !== "all" && t.key !== "failed" && <Count query={t.query} version={version} />}
             </button>
           ))}
         </div>
@@ -150,6 +152,7 @@ export function OrderBoard() {
             id={chosen}
             version={version}
             onClose={() => go({ order: null })}
+            onOpen={(order) => go({ order })}
             onChanged={() => setVersion((n) => n + 1)}
           />
         ) : (

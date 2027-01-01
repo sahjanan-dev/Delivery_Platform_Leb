@@ -10,7 +10,7 @@ import type { RiderWithLoad } from "@/types/rider-type";
 // ---------- Types ----------
 
 // What a type of ours becomes once it has travelled as JSON: dates and BigInts arrive as texts
-type Json<T> = T extends Date | bigint ? string : T extends object ? { [K in keyof T]: Json<T[K]> } : T;
+export type Json<T> = T extends Date | bigint ? string : T extends object ? { [K in keyof T]: Json<T[K]> } : T;
 
 export type Order = Json<OrderWithNames>;
 export type OrderWithHistory = Json<OrderDetail>;

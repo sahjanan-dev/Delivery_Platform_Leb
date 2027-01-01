@@ -111,4 +111,14 @@ export class OrderRoute {
       return handleError(err);
     }
   }
+
+  // POST /api/orders/:id/retry  { priceUsd, seen }  (tries a failed order again, as a new order)
+  static async retry(req: Request, { params }: Ctx): Promise<Response> {
+    try {
+      const actor = await requireStaff(req);
+      return json(await OrderService.retry(await params, await req.json(), actor), 201);
+    } catch (err) {
+      return handleError(err);
+    }
+  }
 }

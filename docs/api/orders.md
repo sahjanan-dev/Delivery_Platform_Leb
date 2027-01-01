@@ -12,6 +12,7 @@ For ADMIN and DISPATCHER only (401 when not signed in, 403 for a BUSINESS user).
 | POST | `/api/orders/:id/price` | Set the fee of a quote and send it to the client | 200 |
 | POST | `/api/orders/:id/status` | Move the order: confirm, give to a rider, picked up, delivered, failed, cancel | 200 |
 | POST | `/api/orders/:id/take-back` | Take the order back from its rider | 200 |
+| POST | `/api/orders/:id/retry` | Try a failed order again, as a new order | 201 |
 
 Riders are managed in [riders.md](riders.md).
 
@@ -143,6 +144,18 @@ send, so `delivered` and `failed` need `noProofReason`: why the rider could not 
 It is saved on the order, and the board shows "No photo" with it.
 The client gets a WhatsApp message at each step: `assigned` (with the rider's name), `picked_up`, `delivered` and `failed`.
 The `failReason` is not in it. A new link for the same rider sends nothing.
+
+## POST /api/orders/:id/retry
+
+```json
+{ "priceUsd": "3.00", "seen": { "status": "failed", "riderId": 4, "priceUsd": "5.00" } }
+```
+
+**201**, like `/status`: `{ order, clientTold }`, where `order` is the **new** order. It has the same details, the fee
+in `priceUsd` (`"0"` when it is free), the status `new` and `retryOfOrderId`. The client gets its number and fee on WhatsApp.
+
+Only for a `failed` order of a client who may order (else 409), and only once: 409 `ALREADY_RETRIED`. When the second
+try fails too, retry the second order. The failed order does not change; `GET /api/orders/:id` gives `retriedAsOrderId`.
 
 ## POST /api/orders/:id/take-back
 

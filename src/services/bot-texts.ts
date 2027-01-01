@@ -33,6 +33,7 @@ const en = {
       : "Tell us where to pick up your package and where to deliver it.") +
     `\n\nThe link works once, for ${hours} hours.`,
   human: "Sure! Someone from our team will reply to you here.",
+  media: "Got it 👍 Someone from our team will look at it and reply to you here.",
 
   quote: ({ orderId, service, size, from, to, priceUsd }: QuoteText) =>
     `Order #${orderId}\n` +
@@ -55,6 +56,8 @@ const en = {
   delivered: (id: number) => `Order #${id} is delivered ✅ Thank you!`,
   failed: (id: number) =>
     `Order #${id}: we're sorry, we couldn't deliver it. Our team will contact you about what comes next.`,
+  retry: (id: number, failedId: number, priceUsd: string) =>
+    `We're trying order #${failedId} again. Its new number is #${id}.\nDelivery fee: $${priceUsd}`,
 };
 
 export type BotTexts = typeof en;
@@ -74,6 +77,7 @@ const ar: BotTexts = {
       ? "أخبرنا ماذا نشتري، ومن أين، وإلى أين نوصله."
       : "أخبرنا من أين نستلم الطرد وإلى أين نوصله.") + `\n\nالرابط يعمل مرة واحدة، لمدة ${hours} ساعات.`,
   human: "بالتأكيد! سيرد عليك أحد أفراد فريقنا هنا.",
+  media: "وصلتنا رسالتك 👍 سيطّلع عليها أحد أفراد فريقنا ويرد عليك هنا.",
 
   quote: ({ orderId, service, size, from, to, priceUsd }) =>
     `الطلب #${orderId}\n` +
@@ -95,6 +99,8 @@ const ar: BotTexts = {
   pickedUp: (id) => `الطلب #${id} مع السائق وهو في الطريق 📦`,
   delivered: (id) => `تم توصيل الطلب #${id} ✅ شكراً لك!`,
   failed: (id) => `الطلب #${id}: نعتذر، لم نتمكن من توصيله. سيتواصل معك فريقنا بشأن الخطوة التالية.`,
+  retry: (id, failedId, priceUsd) =>
+    `سنحاول توصيل الطلب #${failedId} مرة أخرى. رقمه الجديد #${id}.\nرسم التوصيل: ${apart(`$${priceUsd}`)}`,
 };
 
 const FR_SIZES: Record<ParcelSize, string> = { S: "petit", M: "moyen", L: "grand" };
@@ -113,6 +119,7 @@ const fr: BotTexts = {
       : "Dites-nous où récupérer votre colis et où le livrer.") +
     `\n\nLe lien fonctionne une seule fois, pendant ${hours} heures.`,
   human: "Bien sûr ! Quelqu'un de notre équipe va vous répondre ici.",
+  media: "Bien reçu 👍 Quelqu'un de notre équipe va regarder et vous répondre ici.",
 
   quote: ({ orderId, service, size, from, to, priceUsd }) =>
     `Commande #${orderId}\n` +
@@ -135,6 +142,8 @@ const fr: BotTexts = {
   delivered: (id) => `La commande #${id} est livrée ✅ Merci !`,
   failed: (id) =>
     `Commande #${id} : désolés, nous n'avons pas pu la livrer. Notre équipe vous contactera pour la suite.`,
+  retry: (id, failedId, priceUsd) =>
+    `Nous réessayons la commande #${failedId}. Son nouveau numéro est #${id}.\nFrais de livraison : $${priceUsd}`,
 };
 
 const TEXTS: Record<Language, BotTexts> = { en, ar, fr };

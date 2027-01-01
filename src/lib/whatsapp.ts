@@ -109,3 +109,29 @@ export async function sendLinkButton(to: string, body: string, title: string, ur
     },
   });
 }
+
+const FILE_TIMEOUT_MS = 60_000; // a video can have 16 MB
+
+// A file the client sent. The webhook gives only its id: Meta answers the id with an address that works 5 minutes,
+// and both calls need our token. null -> Meta does not have it any more (it keeps them for 7 days).
+// The body is not read here, so a big file never fills our memory.
+export async function downloadMedia(mediaId: string): Promise<{ file: Response; mimeType: string } | null> {
+  const headers = { Authorization: `Bearer ${requireEnv("WHATSAPP_ACCESS_TOKEN")}` };
+  const signal = AbortSignal.timeout(FILE_TIMEOUT_MS);
+  const gone = (res: Response) => res.status === 400 || res.status === 404; // Meta answers 400 for an id it does not know
+
+  const info = await fetch(`${API_URL}/${API_VERSION}/${encodeURIComponent(mediaId)}`, { headers, signal });
+  if (gone(info)) return null;
+  const data = (await info.json().catch(() => null)) as { url?: string; mime_type?: string } | null;
+  if (!info.ok || !data?.url) throw new Error(`WhatsApp media ${mediaId} failed (${info.status})`);
+
+  // Our token goes only over https (or to the test chat on this computer)
+  const url = new URL(data.url);
+  if (url.protocol !== "https:" && url.origin !== new URL(API_URL).origin) {
+    throw new Error(`WhatsApp media ${mediaId} has an address we don't trust`);
+  }
+  const file = await fetch(url, { headers, signal });
+  if (gone(file)) return null;
+  if (!file.ok) throw new Error(`WhatsApp media ${mediaId} download failed (${file.status})`);
+  return { file, mimeType: data.mime_type ?? file.headers.get("content-type") ?? "" };
+}

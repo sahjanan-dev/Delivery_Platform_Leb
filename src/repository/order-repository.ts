@@ -54,6 +54,7 @@ export type OrderCreate = {
   priceUsd: string | null; // "3.00": kept as a string so Prisma's Decimal gets the exact value. null = not set yet
   codUsd?: string;
   codLbp?: bigint;
+  retryOfOrderId?: number; // the failed order this one tries again
 };
 
 // What the service sends to create a quote from an order form
@@ -389,7 +390,8 @@ export class OrderRepository {
         const { file, ...rest } = found; // the file's name stays on the server
         proof = { ...rest, hasPhoto: file !== null };
       }
-      return { ...toWithNames(order), proof, events: orderevents.map(toEvent) };
+      const retry = await prisma.order.findUnique({ where: { retryOfOrderId: id }, select: { id: true } });
+      return { ...toWithNames(order), retriedAsOrderId: retry?.id ?? null, proof, events: orderevents.map(toEvent) };
     } catch (err) {
       throw databaseError(err, "load this order");
     }
@@ -427,6 +429,20 @@ export class OrderRepository {
     } catch (err) {
       if (isPrismaError(err, "P2003")) throw linkMissing();
       throw databaseError(err, "save the order");
+    }
+  }
+
+  // A failed order tried again: it starts as "new"
+  // null (P2002) -> it was already tried again: retryOfOrderId is unique, so two taps can't make two orders
+  static async createRetry(data: OrderCreate & { retryOfOrderId: number }, userId: string): Promise<number | null> {
+    try {
+      return await prisma.$transaction((tx) =>
+        insertOrder(tx, data, "new", { actorType: "USER", actorUserId: userId, data: { source: "retry" } }),
+      );
+    } catch (err) {
+      if (isPrismaError(err, "P2002")) return null;
+      if (isPrismaError(err, "P2003")) throw linkMissing();
+      throw databaseError(err, "try the order again");
     }
   }
 
