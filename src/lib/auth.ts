@@ -22,10 +22,17 @@ export function isBanned(user: BanFields): boolean {
   return Boolean(user.banned) && (!user.banExpires || user.banExpires > new Date());
 }
 
+const appUrl = process.env.APP_URL;
+
 export const auth = betterAuth({
   secret: process.env.BETTER_AUTH_SECRET,
-  // In development the address is read from the request (localhost on any port)
-  baseURL: isProduction ? process.env.APP_URL : undefined,
+  // In development the address is read from the request: localhost on any port, or APP_URL (a tunnel)
+  baseURL: isProduction
+    ? appUrl
+    : {
+        allowedHosts: ["localhost:*", "127.0.0.1:*", ...(appUrl ? [new URL(appUrl).host] : [])],
+        fallback: appUrl || "http://localhost:3000", // for a call without a known host
+      },
   database: prismaAdapter(prisma, { provider: "postgresql" }),
   emailAndPassword: {
     enabled: true,
