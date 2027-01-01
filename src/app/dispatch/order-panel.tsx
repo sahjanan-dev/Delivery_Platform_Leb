@@ -312,7 +312,7 @@ function Place({ order, side }: { order: Order; side: "pickup" | "dropoff" }) {
   return (
     <>
       <span className="font-medium">{placeName(order, side)}</span>
-      {place.zone ? ` (zone ${place.zone})` : " (outside our zones)"}
+      {place.zone ? ` (zone ${place.zone})` : place.lat === null ? ": the client wrote the address" : " (outside our zones)"}
       {place.lat !== null && place.lng !== null && (
         <a
           href={`https://www.google.com/maps/search/?api=1&query=${place.lat},${place.lng}`}

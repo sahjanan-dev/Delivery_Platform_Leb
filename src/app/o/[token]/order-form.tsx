@@ -16,9 +16,18 @@ const MapPicker = dynamic(() => import("./map-picker"), {
 
 const PLACE_FIELDS = ["building", "floor", "apartment", "landmark", "details"] as const;
 type PlaceField = (typeof PLACE_FIELDS)[number];
-type Place = { point: Point | null } & Record<PlaceField, string>;
+// written: the client writes the address instead of using the map
+type Place = { written: boolean; point: Point | null } & Record<PlaceField, string>;
 
-const EMPTY_PLACE: Place = { point: null, building: "", floor: "", apartment: "", landmark: "", details: "" };
+const EMPTY_PLACE: Place = {
+  written: false,
+  point: null,
+  building: "",
+  floor: "",
+  apartment: "",
+  landmark: "",
+  details: "",
+};
 const SIZES: ParcelSize[] = ["S", "M", "L"];
 
 type ApiError = { code: string; fields: string[] };
@@ -45,8 +54,9 @@ async function callApi<T>(url: string, body?: unknown): Promise<ApiResult<T>> {
 // The API refuses empty texts, so a field left empty is not sent (JSON drops undefined)
 const filled = (text: string) => text.trim() || undefined;
 
-function placeBody({ point, ...texts }: Place) {
-  return { ...point, ...Object.fromEntries(PLACE_FIELDS.map((field) => [field, filled(texts[field])])) };
+// A pin left on the map before choosing to write is not sent: it could be a wrong tap, and would give a wrong fee
+function placeBody({ written, point, ...texts }: Place) {
+  return { ...(written ? null : point), ...Object.fromEntries(PLACE_FIELDS.map((field) => [field, filled(texts[field])])) };
 }
 
 export function OrderForm({ token }: { token: string }) {
@@ -117,6 +127,12 @@ function Steps({ url, form }: { url: string; form: OrderFormView }) {
     window.scrollTo({ top: 0 });
   }
 
+  // "Put the pin first" makes no sense any more once they choose to write
+  const changePlace = (set: (place: Place) => void) => (place: Place) => {
+    setError(null);
+    set(place);
+  };
+
   async function submit() {
     if (!errand && !size) return setError(t.sizeNeeded);
     if (errand && !items.trim()) return setError(t.itemsNeeded);
@@ -143,7 +159,9 @@ function Steps({ url, form }: { url: string; form: OrderFormView }) {
 
   function onSubmit() {
     if (step === 2) return void submit();
-    if (!(step === 0 ? pickup : dropoff).point) return setError(t.pinNeeded);
+    const place = step === 0 ? pickup : dropoff;
+    if (place.written && !place.details.trim()) return setError(t.addressNeeded);
+    if (!place.written && !place.point) return setError(t.pinNeeded);
     goTo(step + 1);
   }
 
@@ -191,8 +209,8 @@ function Steps({ url, form }: { url: string; form: OrderFormView }) {
         }}
       >
         {/* key: each place gets its own map */}
-        {step === 0 && <PlaceStep key="pickup" t={t} place={pickup} onChange={setPickup} />}
-        {step === 1 && <PlaceStep key="dropoff" t={t} place={dropoff} onChange={setDropoff} />}
+        {step === 0 && <PlaceStep key="pickup" t={t} place={pickup} onChange={changePlace(setPickup)} />}
+        {step === 1 && <PlaceStep key="dropoff" t={t} place={dropoff} onChange={changePlace(setDropoff)} />}
         {step === 2 && (
           <>
             {!errand && (
@@ -264,7 +282,27 @@ function PlaceStep({ t, place, onChange }: { t: Texts; place: Place; onChange: (
   });
   return (
     <>
-      <MapPicker t={t} value={place.point} onChange={(point) => onChange({ ...place, point })} />
+      <div className="mb-3 grid grid-cols-2 gap-2">
+        {[false, true].map((written) => (
+          <button
+            key={String(written)}
+            type="button"
+            aria-pressed={place.written === written}
+            onClick={() => onChange({ ...place, written })}
+            className="min-h-12 rounded-lg border border-zinc-300 bg-white px-2 font-medium aria-pressed:border-emerald-700 aria-pressed:bg-emerald-50 aria-pressed:font-bold"
+          >
+            {written ? t.writeAddress : t.useMap}
+          </button>
+        ))}
+      </div>
+      {place.written ? (
+        <>
+          <p className="mb-3 text-sm text-zinc-600">{t.writeHint}</p>
+          <Field label={t.address} {...field("details")} required long />
+        </>
+      ) : (
+        <MapPicker t={t} value={place.point} onChange={(point) => onChange({ ...place, point })} />
+      )}
       <div className="mt-4">
         <Field label={t.building} {...field("building")} />
         <div className="grid grid-cols-2 gap-2">
@@ -272,7 +310,7 @@ function PlaceStep({ t, place, onChange }: { t: Texts; place: Place; onChange: (
           <Field label={t.apartment} {...field("apartment")} />
         </div>
         <Field label={t.landmark} {...field("landmark")} />
-        <Field label={t.placeDetails} {...field("details")} long />
+        {!place.written && <Field label={t.placeDetails} {...field("details")} long />}
       </div>
     </>
   );

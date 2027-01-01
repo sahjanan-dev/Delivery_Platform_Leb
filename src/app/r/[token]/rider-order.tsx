@@ -408,9 +408,12 @@ function PlaceCard({ t, title, place, children }: { t: Texts; title: string; pla
   return (
     <section className={`${CARD} space-y-2`}>
       <h2 className="text-sm text-zinc-600">{title}</h2>
-      <p className="text-lg font-bold">
-        <bdi>{place.areaName ?? place.zone ?? "-"}</bdi>
-      </p>
+      {/* No area when the client wrote the address instead of using the map: it is in the lines below */}
+      {(place.areaName || place.zone || lines.length === 0) && (
+        <p className="text-lg font-bold">
+          <bdi>{place.areaName ?? place.zone ?? "-"}</bdi>
+        </p>
+      )}
       {lines.map((line, i) => (
         <p key={i} className="wrap-break-word whitespace-pre-line">
           <bdi>{line}</bdi>

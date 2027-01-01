@@ -86,10 +86,10 @@ The client's phone number and id are never returned.
 
 | Field | Type | Required | Rules |
 |---|---|---|---|
-| `lat` | number | yes | -90 to 90 |
-| `lng` | number | yes | -180 to 180 |
+| `lat` | number | without `details` | -90 to 90, with `lng` |
+| `lng` | number | without `details` | -180 to 180, with `lat` |
 | `building`, `floor`, `apartment`, `landmark` | string | no | 1–100 characters each |
-| `details` | string | no | 1–500 characters |
+| `details` | string | without a point | 1–500 characters. Directions, or the whole address of a client who can't use the map |
 
 Any other field is refused (400). In particular the page never sends a price, a zone or a client id:
 the server works them out.
@@ -98,8 +98,8 @@ the server works them out.
 
 1. Checks the token, then the body.
 2. Finds the zone of each point (none when it is outside our zones), and the nearest area of each point (its name is shown to the client).
-3. For a `package` between two zones, reads the fee in `zone_prices`. For an `errand`, a point outside our zones
-   or a trip with no price, there is no fee yet: our staff set it (see [orders.md](orders.md)).
+3. For a `package` between two zones, reads the fee in `zone_prices`. For an `errand`, a point outside our zones,
+   an address in words (no point, so no zone) or a trip with no price, there is no fee yet: our staff set it (see [orders.md](orders.md)).
 4. In **one transaction**:
    - marks the form as submitted, only if it is not submitted or expired yet;
    - creates the order with status `quote` and the fee (null when our staff must set it);

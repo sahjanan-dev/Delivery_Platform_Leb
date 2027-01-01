@@ -50,10 +50,13 @@ async function loadOpenForm(params: unknown): Promise<OrderFormWithClient> {
 
 // Works out where a point is: the zone that contains it (null when it is outside our zones) and the nearest
 // area (its name is shown to the client; null only when there are no areas at all).
+// An address in words has no point, so neither of them.
 async function locate(place: OrderFormPlace): Promise<{ data: OrderPlace; areaName: string | null }> {
+  const { lat, lng } = place;
+  if (lat === undefined || lng === undefined) return { data: place, areaName: null };
   const [zone, nearest] = await Promise.all([
-    ZoneRepository.findContaining(place.lat, place.lng),
-    AreaRepository.findNearest(place.lat, place.lng, 1),
+    ZoneRepository.findContaining(lat, lng),
+    AreaRepository.findNearest(lat, lng, 1),
   ]);
   const area = nearest[0] ?? null;
   return { data: { ...place, zone: zone?.code ?? null, areaId: area?.id ?? null }, areaName: area?.name ?? null };

@@ -10,6 +10,7 @@ import { RiderOrderRoute } from "@/routes/riderOrder-route";
 import { WhatsappRoute } from "@/routes/whatsapp-route";
 import { OrderService } from "@/services/order-service";
 import type { StaffActor } from "@/types/actor-types";
+import { submitOrderForm } from "@/types/orderForm-type";
 import { requireLocalDatabase } from "./local-database";
 
 // The bot, tested without Meta: each message is the JSON WhatsApp sends to our webhook, signed with a test secret,
@@ -333,6 +334,36 @@ for (const [service, title, details] of [
     buttonId(answer(), title); // the client can order again
   });
 }
+
+test("a client who can't use the map writes the address, and our staff set the fee", async () => {
+  await says(tap("send_package", "Send a package"));
+  const pickup = { details: "Hamra, Bliss street, facing the AUB main gate" };
+  const id = await fillForm(answer(), { size: "S", pickup });
+  assert.match(textOf(answer()), /will send you the price/);
+
+  const order = await OrderService.getById({ id });
+  assert.equal(order.priceUsd, null);
+  assert.equal(order.pickup.lat, null);
+  assert.equal(order.pickup.zone, null);
+  assert.equal(order.pickup.details, pickup.details);
+  assert.match(textOf(await setPrice(id, "4")), /: Hamra, Bliss street, facing the AUB main gate → Jounieh\n/);
+});
+
+test("a long written address is cut in the price message", async () => {
+  await says(tap("send_package", "Send a package"));
+  const id = await fillForm(answer(), { size: "S", pickup: { details: `Hamra,\n${"x".repeat(200)}` } });
+  assert.match(textOf(await setPrice(id, "4")), /: Hamra, x{53}… → Jounieh\n/);
+});
+
+test("a place needs a whole point or an address", () => {
+  const ok = (pickup: object) => submitOrderForm.package.safeParse({ ...places, size: "S", pickup }).success;
+  assert.equal(ok({ details: "Hamra" }), true);
+  assert.equal(ok({ lat: 33.9, lng: 35.5 }), true);
+  assert.equal(ok({}), false);
+  assert.equal(ok({ building: "Bliss Center" }), false);
+  assert.equal(ok({ details: "  " }), false);
+  assert.equal(ok({ lat: 33.9, details: "Hamra" }), false);
+});
 
 const savedLanguage = async () =>
   (await prisma.client.findUniqueOrThrow({ where: { waId: CLIENT_PHONE }, select: { language: true } })).language;

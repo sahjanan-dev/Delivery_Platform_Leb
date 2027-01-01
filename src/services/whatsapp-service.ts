@@ -240,12 +240,21 @@ type QuoteMessage = Pick<OrderFormQuote, "orderId" | "service" | "size" | "picku
   priceUsd: string;
 };
 
+// The name of a place in the price message: its area or, without a pin, the start of the address the client wrote
+const ADDRESS_LENGTH = 60;
+function shownPlace(area: { name: string } | null, place: OrderWithNames["pickup"]): string | null {
+  if (area) return area.name;
+  if (place.lat !== null || !place.details) return null; // with a pin, details are only directions for the rider
+  const letters = [...place.details.replace(/\s+/g, " ")]; // not cut in the middle of an emoji
+  return letters.length > ADDRESS_LENGTH ? `${letters.slice(0, ADDRESS_LENGTH).join("").trimEnd()}…` : letters.join("");
+}
+
 const toQuote = (order: OrderWithNames, priceUsd: string): QuoteMessage => ({
   orderId: order.id,
   service: order.service,
   size: order.size,
-  pickupArea: order.pickupArea?.name ?? null,
-  dropoffArea: order.dropoffArea?.name ?? null,
+  pickupArea: shownPlace(order.pickupArea, order.pickup),
+  dropoffArea: shownPlace(order.dropoffArea, order.dropoff),
   priceUsd,
 });
 
