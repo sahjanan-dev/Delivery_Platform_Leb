@@ -334,6 +334,40 @@ for (const [service, title, details] of [
   });
 }
 
+const savedLanguage = async () =>
+  (await prisma.client.findUniqueOrThrow({ where: { waId: CLIENT_PHONE }, select: { language: true } })).language;
+
+test("the client is answered in the language they write in, up to the delivery", async () => {
+  await says(text("مرحبا"));
+  assert.match(textOf(answer()), /^مرحباً/);
+  assert.equal(await savedLanguage(), "ar");
+
+  await says(tap(buttonId(answer(), "شراء وتوصيل"), "شراء وتوصيل"));
+  const link = answer();
+  const id = await fillForm(link, { items: "2 boxes of Panadol" });
+  const form = await prisma.orderForm.findFirstOrThrow({ where: { client: { waId: CLIENT_PHONE } } });
+  assert.equal(form.language, "ar", "the order page is in Arabic too");
+  assert.match(textOf(answer()), /وصلنا طلبك/);
+
+  const quote = await setPrice(id, "5");
+  assert.match(textOf(quote), /رسم التوصيل/);
+  await says(tap(buttonId(quote, "تأكيد"), "تأكيد"));
+  assert.match(textOf(answer()), /تم تأكيد الطلب/);
+  sent = [];
+  await move(id, { status: "assigned", riderId });
+  assert.match(textOf(answer()), /سيوصله لك/);
+});
+
+test("a new language is followed, and a word that does not tell keeps the old one", async () => {
+  await says(text("bonjour"));
+  assert.match(textOf(answer()), /^Bonjour/);
+  await says(text("ok"));
+  assert.match(textOf(answer()), /^Bonjour/);
+  await says(text("hello"));
+  assert.match(textOf(answer()), /^Hi/);
+  assert.equal(await savedLanguage(), "en");
+});
+
 // A confirmed order, as our staff see it on the board
 async function confirmed(): Promise<number> {
   const { id, message } = await quoted();

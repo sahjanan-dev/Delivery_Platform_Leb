@@ -5,6 +5,7 @@ import {
   ParcelSize,
   ServiceType,
   type ActorType,
+  type Language,
 } from "@/app/generated/prisma/enums";
 import { bigintSchema, bodyId, notEmpty, notEmptyMessage, paginationSchema, phoneSchema, urlId } from "@/types/common";
 import { proofLocation, type ProofSummary } from "@/types/proof-type";
@@ -310,7 +311,7 @@ export type OrderSummary = {
 
 // With the names, for screens that show "Rana: Hamra -> Achrafieh, rider Ali"
 export type OrderWithNames = OrderSummary & {
-  client: { id: number; name: string | null; profileName: string | null; waId: string } | null;
+  client: { id: number; name: string | null; profileName: string | null; waId: string; language: Language | null } | null;
   rider: { id: number; name: string; phone: string } | null;
   pickupArea: { id: number; name: string } | null;
   dropoffArea: { id: number; name: string } | null;

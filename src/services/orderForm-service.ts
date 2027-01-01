@@ -137,10 +137,11 @@ export class OrderFormService {
       dropoffArea: dropoff.areaName,
       priceUsd,
     };
+    const to = { waId: form.client.waId, language: form.language }; // the language of the page they just filled in
     const quoteSent =
       priceUsd === null
-        ? await WhatsappService.sendPriceLater(form.client.waId, orderId)
-        : await WhatsappService.sendQuote(form.client.waId, { ...quote, priceUsd });
+        ? await WhatsappService.sendPriceLater(to, orderId)
+        : await WhatsappService.sendQuote(to, { ...quote, priceUsd });
     return { ...quote, quoteSent };
   }
 }
