@@ -10,6 +10,7 @@ import { RiderOrderRoute } from "@/routes/riderOrder-route";
 import { WhatsappRoute } from "@/routes/whatsapp-route";
 import { OrderService } from "@/services/order-service";
 import type { StaffActor } from "@/types/actor-types";
+import { submitOrderForm } from "@/types/orderForm-type";
 import { requireLocalDatabase } from "./local-database";
 
 // The bot, tested without Meta: each message is the JSON WhatsApp sends to our webhook, signed with a test secret,
@@ -333,6 +334,98 @@ for (const [service, title, details] of [
     buttonId(answer(), title); // the client can order again
   });
 }
+
+test("a client who can't use the map writes the address, and our staff set the fee", async () => {
+  await says(tap("send_package", "Send a package"));
+  const pickup = { details: "Hamra, Bliss street, facing the AUB main gate" };
+  const id = await fillForm(answer(), { size: "S", pickup });
+  assert.match(textOf(answer()), /will send you the price/);
+
+  const order = await OrderService.getById({ id });
+  assert.equal(order.priceUsd, null);
+  assert.equal(order.pickup.lat, null);
+  assert.equal(order.pickup.zone, null);
+  assert.equal(order.pickup.details, pickup.details);
+  assert.match(textOf(await setPrice(id, "4")), /: Hamra, Bliss street, facing the AUB main gate → Jounieh\n/);
+});
+
+test("the fee shown on the form is the one the client gets, and asking saves nothing", async () => {
+  const askPrice = async (message: Sent, body: object) => {
+    const token = message.interactive!.action.parameters!.url.split("/o/")[1];
+    const req = new Request("http://localhost/", { method: "POST", body: JSON.stringify(body) });
+    return OrderFormRoute.price(req, { params: Promise.resolve({ token }) });
+  };
+  const hamra = { lat: 33.8959, lng: 35.4786 };
+  const jounieh = { lat: 33.9808, lng: 35.6178 };
+  const achrafieh = { lat: 33.8869, lng: 35.5203 };
+
+  await says(tap("send_package", "Send a package"));
+  const link = answer();
+  assert.equal((await askPrice(link, { pickup: hamra })).status, 400);
+  assert.deepEqual(await (await askPrice(link, { pickup: hamra, dropoff: jounieh })).json(), { priceUsd: null });
+  const res = await askPrice(link, { pickup: hamra, dropoff: achrafieh });
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  const shown = (await res.json()).priceUsd;
+  assert.equal(await prisma.order.count({ where: { client: { waId: CLIENT_PHONE } } }), 0);
+
+  const id = await fillForm(link, { size: "S", pickup: hamra, dropoff: achrafieh });
+  assert.equal((await OrderService.getById({ id })).priceUsd, shown);
+  assert.equal((await askPrice(link, { pickup: hamra, dropoff: achrafieh })).status, 410, "the link is used");
+
+  await says(tap("buy_bring", "Buy & bring"));
+  const errand = await askPrice(answer(), { pickup: hamra, dropoff: achrafieh });
+  assert.deepEqual(await errand.json(), { priceUsd: null });
+});
+
+test("a long written address is cut in the price message", async () => {
+  await says(tap("send_package", "Send a package"));
+  const id = await fillForm(answer(), { size: "S", pickup: { details: `Hamra,\n${"x".repeat(200)}` } });
+  assert.match(textOf(await setPrice(id, "4")), /: Hamra, x{53}… → Jounieh\n/);
+});
+
+test("a place needs a whole point or an address", () => {
+  const ok = (pickup: object) => submitOrderForm.package.safeParse({ ...places, size: "S", pickup }).success;
+  assert.equal(ok({ details: "Hamra" }), true);
+  assert.equal(ok({ lat: 33.9, lng: 35.5 }), true);
+  assert.equal(ok({}), false);
+  assert.equal(ok({ building: "Bliss Center" }), false);
+  assert.equal(ok({ details: "  " }), false);
+  assert.equal(ok({ lat: 33.9, details: "Hamra" }), false);
+});
+
+const savedLanguage = async () =>
+  (await prisma.client.findUniqueOrThrow({ where: { waId: CLIENT_PHONE }, select: { language: true } })).language;
+
+test("the client is answered in the language they write in, up to the delivery", async () => {
+  await says(text("مرحبا"));
+  assert.match(textOf(answer()), /^مرحباً/);
+  assert.equal(await savedLanguage(), "ar");
+
+  await says(tap(buttonId(answer(), "شراء وتوصيل"), "شراء وتوصيل"));
+  const link = answer();
+  const id = await fillForm(link, { items: "2 boxes of Panadol" });
+  const form = await prisma.orderForm.findFirstOrThrow({ where: { client: { waId: CLIENT_PHONE } } });
+  assert.equal(form.language, "ar", "the order page is in Arabic too");
+  assert.match(textOf(answer()), /وصلنا طلبك/);
+
+  const quote = await setPrice(id, "5");
+  assert.match(textOf(quote), /رسم التوصيل/);
+  await says(tap(buttonId(quote, "تأكيد"), "تأكيد"));
+  assert.match(textOf(answer()), /تم تأكيد الطلب/);
+  sent = [];
+  await move(id, { status: "assigned", riderId });
+  assert.match(textOf(answer()), /سيوصله لك/);
+});
+
+test("a new language is followed, and a word that does not tell keeps the old one", async () => {
+  await says(text("bonjour"));
+  assert.match(textOf(answer()), /^Bonjour/);
+  await says(text("ok"));
+  assert.match(textOf(answer()), /^Bonjour/);
+  await says(text("hello"));
+  assert.match(textOf(answer()), /^Hi/);
+  assert.equal(await savedLanguage(), "en");
+});
 
 // A confirmed order, as our staff see it on the board
 async function confirmed(): Promise<number> {

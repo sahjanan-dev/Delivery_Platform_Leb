@@ -11,9 +11,11 @@ import { NotFoundException } from "@/exceptions/not-found-exception";
 import type { ServiceType } from "@/app/generated/prisma/enums";
 import type { ClientSummary } from "@/types/client-type";
 import {
+  orderFormPins,
   orderFormToken,
   submitOrderForm,
   type OrderFormPlace,
+  type OrderFormPrice,
   type OrderFormQuote,
   type OrderFormLink,
   type OrderFormView,
@@ -50,10 +52,13 @@ async function loadOpenForm(params: unknown): Promise<OrderFormWithClient> {
 
 // Works out where a point is: the zone that contains it (null when it is outside our zones) and the nearest
 // area (its name is shown to the client; null only when there are no areas at all).
+// An address in words has no point, so neither of them.
 async function locate(place: OrderFormPlace): Promise<{ data: OrderPlace; areaName: string | null }> {
+  const { lat, lng } = place;
+  if (lat === undefined || lng === undefined) return { data: place, areaName: null };
   const [zone, nearest] = await Promise.all([
-    ZoneRepository.findContaining(place.lat, place.lng),
-    AreaRepository.findNearest(place.lat, place.lng, 1),
+    ZoneRepository.findContaining(lat, lng),
+    AreaRepository.findNearest(lat, lng, 1),
   ]);
   const area = nearest[0] ?? null;
   return { data: { ...place, zone: zone?.code ?? null, areaId: area?.id ?? null }, areaName: area?.name ?? null };
@@ -89,6 +94,18 @@ export class OrderFormService {
       clientName: form.client.name ?? form.client.profileName,
       expiresAt: form.expiresAt,
     };
+  }
+
+  // POST /api/order-forms/:token/price
+  // Worked out the same way as in submit, so the client sees the fee they will get.
+  static async getPrice(params: unknown, body: unknown): Promise<OrderFormPrice> {
+    const form = await loadOpenForm(params);
+    const { pickup, dropoff } = orderFormPins.parse(body);
+    const [from, to] = await Promise.all([
+      ZoneRepository.findContaining(pickup.lat, pickup.lng),
+      ZoneRepository.findContaining(dropoff.lat, dropoff.lng),
+    ]);
+    return { priceUsd: await automaticPrice(form.service, from?.code, to?.code) };
   }
 
   // POST /api/order-forms/:token/submit
@@ -137,10 +154,11 @@ export class OrderFormService {
       dropoffArea: dropoff.areaName,
       priceUsd,
     };
+    const to = { waId: form.client.waId, language: form.language }; // the language of the page they just filled in
     const quoteSent =
       priceUsd === null
-        ? await WhatsappService.sendPriceLater(form.client.waId, orderId)
-        : await WhatsappService.sendQuote(form.client.waId, { ...quote, priceUsd });
+        ? await WhatsappService.sendPriceLater(to, orderId)
+        : await WhatsappService.sendQuote(to, { ...quote, priceUsd });
     return { ...quote, quoteSent };
   }
 }

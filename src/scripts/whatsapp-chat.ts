@@ -165,7 +165,7 @@ const el=(tag,text,parent)=>{const e=document.createElement(tag);e.textContent=t
 async function load(){let s;try{s=await(await fetch("/state")).json()}catch{return $("#error").textContent="The chat is stopped. Run npm run chat again."}
 if(JSON.stringify(s)===shown)return;shown=JSON.stringify(s);
 $("#orders").replaceChildren();for(const o of s.orders){const a=el("a","Order #"+o.id+": "+o.status,$("#orders"));a.href=o.url;a.target="_blank"}
-$("#chat").replaceChildren();for(const m of s.messages){const d=el("div",m.text,$("#chat"));d.className="m "+m.from;
+$("#chat").replaceChildren();for(const m of s.messages){const d=el("div",m.text,$("#chat"));d.className="m "+m.from;d.dir="auto";
 for(const b of m.buttons||[])el("button",b.title,d).onclick=()=>post("/say",b);
 if(m.link){const a=el("a",m.link.title,d);a.href=m.link.url;a.target="_blank"}}
 $("#chat").scrollTop=1e9}

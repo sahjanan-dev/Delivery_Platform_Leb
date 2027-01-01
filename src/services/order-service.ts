@@ -233,7 +233,7 @@ export class OrderService {
     const order = await loadOrder(id);
     const clientTold =
       order.client && order.priceUsd
-        ? await WhatsappService.sendStaffQuote(order.client.waId, order, order.priceUsd)
+        ? await WhatsappService.sendStaffQuote(order.client, order, order.priceUsd)
         : null;
     return { order, clientTold };
   }
@@ -260,7 +260,7 @@ export class OrderService {
       if (!(await OrderRepository.cancelByStaff(id, seen, { cancelReason, cancelNote }, actor.userId))) {
         throw changedSinceSeen(id);
       }
-      const clientTold = order.client ? await WhatsappService.sendCancelled(order.client.waId, id) : null;
+      const clientTold = order.client ? await WhatsappService.sendCancelled(order.client, id) : null;
       return { order: await loadOrder(id), clientTold };
     }
 

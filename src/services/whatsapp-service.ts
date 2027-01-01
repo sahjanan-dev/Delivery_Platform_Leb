@@ -4,9 +4,11 @@ import { ConversationRepository, type ConversationSummary } from "@/repository/c
 import { OrderRepository } from "@/repository/order-repository";
 // orderForm-service imports this file too. That is fine: each uses the other only inside its functions.
 import { LINK_HOURS, OrderFormService } from "@/services/orderForm-service";
+import { textsFor, type BotTexts } from "@/services/bot-texts";
+import { detectLanguage } from "@/lib/detect-language";
 import { sendButtons, sendLinkButton, sendText, type ReplyButton, type SentMessage } from "@/lib/whatsapp";
 import type { Prisma } from "@/app/generated/prisma/client";
-import type { ServiceType } from "@/app/generated/prisma/enums";
+import type { Language, ServiceType } from "@/app/generated/prisma/enums";
 import type { ClientSummary } from "@/types/client-type";
 import type { OrderFormQuote } from "@/types/orderForm-type";
 import type { OrderWithNames } from "@/types/order-type";
@@ -15,8 +17,9 @@ import { webhookPayload, type WaContact, type WaInboundMessage } from "@/types/w
 // What happens when a client writes to us on WhatsApp:
 //   1. save the message in wa_messages (a wamid seen before = Meta retrying -> skip it)
 //   2. find the client by wa_id, or create them on their first message
-//   3. answer (and save our reply), unless our staff is talking to the client
-//   4. mark the message as handled
+//   3. a text in another language than before -> remember it, and answer in it
+//   4. answer (and save our reply), unless our staff is talking to the client
+//   5. mark the message as handled
 
 // Clients we must not answer automatically.
 const SILENT_STATUSES = new Set<ClientSummary["status"]>(["blocked","inactive","do_not_deliver"]);
@@ -28,7 +31,7 @@ const SILENT_TYPES = new Set(["reaction"]);
 const HUMAN_HOURS = 12;
 
 // The ids come back in the webhook when a button is tapped. We act on the id and never on the title,
-// so the titles can be changed or translated freely (20 characters at most).
+// so the titles can be changed or translated freely (they are in bot-texts.ts).
 const BUTTON = {
   sendPackage: "send_package",
   buyBring: "buy_bring",
@@ -37,12 +40,12 @@ const BUTTON = {
   declineOrder: "decline_order:", // + the order id, e.g. "decline_order:152"
 } as const;
 
-const TALK_TO_US: ReplyButton = { id: BUTTON.talkToUs, title: "Talk to us" };
+const talkToUs = (t: BotTexts): ReplyButton => ({ id: BUTTON.talkToUs, title: t.talkToUs });
 
-const MENU: ReplyButton[] = [
-  { id: BUTTON.sendPackage, title: "Send a package" },
-  { id: BUTTON.buyBring, title: "Buy & bring" },
-  TALK_TO_US,
+const menuButtons = (t: BotTexts): ReplyButton[] => [
+  { id: BUTTON.sendPackage, title: t.sendPackage },
+  { id: BUTTON.buyBring, title: t.buyBring },
+  talkToUs(t),
 ];
 
 // Every message we send goes through here: saved as "pending" first, then sent, then marked "sent".
@@ -78,7 +81,8 @@ async function sendSaved(out: Outgoing, send: () => Promise<SentMessage>): Promi
 
 // The client and the inbound message (wa_messages.id) we are answering.
 // One inbound message gets one reply at most (wa_messages.reply_to_id is unique).
-type Inbound = { client: ClientSummary; messageId: number };
+// t: the bot's texts in the client's language
+type Inbound = { client: ClientSummary; messageId: number; t: BotTexts };
 
 async function replyText(to: Inbound, body: string): Promise<void> {
   await sendSaved(
@@ -97,19 +101,15 @@ async function replyButtons(to: Inbound, body: string, buttons: ReplyButton[]): 
 async function sendMenu(to: Inbound): Promise<void> {
   // The name we have for the client, otherwise their WhatsApp profile name (null if neither).
   const name = to.client.name ?? to.client.profileName;
-  await replyButtons(to, `${name ? `Hi ${name}` : "Hi"} 👋 What can we do for you?`, MENU);
+  await replyButtons(to, to.t.menu(name), menuButtons(to.t));
 }
 
 // Sends the private link to the order page.
 // The link is a secret and the database keeps only its hash, so wa_messages gets the text without the url.
 async function sendOrderLink(to: Inbound, service: ServiceType): Promise<void> {
   const { url } = await OrderFormService.createLink(to.client, service);
-  const body =
-    (service === "errand"
-      ? "Tell us what to buy, from where, and where to bring it."
-      : "Tell us where to pick up your package and where to deliver it.") +
-    `\n\nThe link works once, for ${LINK_HOURS} hours.`;
-  const title = "Fill in the order";
+  const body = to.t.form(service, LINK_HOURS);
+  const title = to.t.openForm;
   const intended = { body, title };
 
   await sendSaved(
@@ -143,26 +143,26 @@ async function answerQuote(to: Inbound, { orderId, ...reply }: QuoteAnswer): Pro
     // They confirmed an old price: show the new one and let them decide
     const order = await OrderRepository.findById(orderId);
     if (!order?.priceUsd) return sendMenu(to);
-    const { body, buttons } = quoteMessage(toQuote(order, order.priceUsd));
-    return replyButtons(to, `The price has changed.\n\n${body}`, buttons);
+    const { body, buttons } = quoteMessage(toQuote(order, order.priceUsd), to.t);
+    return replyButtons(to, `${to.t.priceChanged}\n\n${body}`, buttons);
   }
 
   if (current === "cancelled") {
-    return replyButtons(to, `Order #${orderId} is cancelled. Need anything else?`, MENU);
+    return replyButtons(to, to.t.declined(orderId), menuButtons(to.t));
   }
   if (reply.status === "cancelled") {
-    return replyButtons(to, `Order #${orderId} is already confirmed. To change it, talk to our team.`, [TALK_TO_US]);
+    return replyButtons(to, to.t.tooLateToDecline(orderId), [talkToUs(to.t)]);
   }
   if (current === "new") {
-    return replyText(to, `Order #${orderId} is confirmed ✅ We're finding you a rider.`);
+    return replyText(to, to.t.confirmed(orderId));
   }
-  return replyText(to, `Order #${orderId} is already confirmed.`);
+  return replyText(to, to.t.alreadyConfirmed(orderId));
 }
 
 // The reply goes first: if sending fails, the bot is not paused yet, so Meta's retry answers the client.
 // If pausing fails after the reply was sent, the retry finds the reply saved, skips it and only pauses.
 async function handOverToHuman(to: Inbound): Promise<void> {
-  await replyText(to, "Sure! Someone from our team will reply to you here.");
+  await replyText(to, to.t.human);
   await ConversationRepository.pauseBot(to.client.id, new Date(Date.now() + HUMAN_HOURS * 60 * 60 * 1000));
 }
 
@@ -198,6 +198,14 @@ async function answer(to: Inbound, message: WaInboundMessage): Promise<void> {
   }
 }
 
+// The client writes in another language than the one we have for them: save it. It is then also the language of the
+// order page and of the messages about their orders. A tap on a button or "ok" tells nothing, and changes nothing.
+async function followLanguage(client: ClientSummary, message: WaInboundMessage): Promise<ClientSummary> {
+  const language = message.type === "text" ? detectLanguage(message.text?.body ?? "") : null;
+  if (!language || language === client.language) return client;
+  return ClientRepository.update(client.id, { language });
+}
+
 // Already handled = we found or created the client
 // , sent the reply, and set processedAt.
 
@@ -213,10 +221,11 @@ async function handleMessage(message: WaInboundMessage, contacts: WaContact[]): 
 
   try {
     const profileName = contacts.find((c) => c.wa_id === message.from)?.profile?.name ?? null;
-    const client = await ClientRepository.findOrCreateByWaId(message.from, profileName);
+    const found = await ClientRepository.findOrCreateByWaId(message.from, profileName);
 
-    if (!SILENT_STATUSES.has(client.status) && !SILENT_TYPES.has(message.type)) {
-      await answer({ client, messageId }, message);
+    if (!SILENT_STATUSES.has(found.status) && !SILENT_TYPES.has(message.type)) {
+      const client = await followLanguage(found, message);
+      await answer({ client, messageId, t: textsFor(client.language) }, message);
     }
 
     await WaMessageRepository.markProcessed(messageId);
@@ -231,32 +240,29 @@ type QuoteMessage = Pick<OrderFormQuote, "orderId" | "service" | "size" | "picku
   priceUsd: string;
 };
 
+// The name of a place in the price message: its area or, without a pin, the start of the address the client wrote
+const ADDRESS_LENGTH = 60;
+function shownPlace(area: { name: string } | null, place: OrderWithNames["pickup"]): string | null {
+  if (area) return area.name;
+  if (place.lat !== null || !place.details) return null; // with a pin, details are only directions for the rider
+  const letters = [...place.details.replace(/\s+/g, " ")]; // not cut in the middle of an emoji
+  return letters.length > ADDRESS_LENGTH ? `${letters.slice(0, ADDRESS_LENGTH).join("").trimEnd()}…` : letters.join("");
+}
+
 const toQuote = (order: OrderWithNames, priceUsd: string): QuoteMessage => ({
   orderId: order.id,
   service: order.service,
   size: order.size,
-  pickupArea: order.pickupArea?.name ?? null,
-  dropoffArea: order.dropoffArea?.name ?? null,
+  pickupArea: shownPlace(order.pickupArea, order.pickup),
+  dropoffArea: shownPlace(order.dropoffArea, order.dropoff),
   priceUsd,
 });
 
-// "Package (S)" / "Buy & bring"
-function serviceLabel(quote: QuoteMessage): string {
-  if (quote.service === "errand") return "Buy & bring";
-  return quote.size ? `Package (${quote.size})` : "Package";
-}
-
-function quoteMessage(quote: QuoteMessage): { body: string; buttons: ReplyButton[] } {
-  const route = `${quote.pickupArea ?? "your pickup point"} → ${quote.dropoffArea ?? "your dropoff point"}`;
-  const body =
-    `Order #${quote.orderId}\n` +
-    `${serviceLabel(quote)}: ${route}\n` +
-    `Delivery fee: $${quote.priceUsd}\n\n` +
-    "Tap Confirm and we'll find you a rider.";
-
+function quoteMessage(quote: QuoteMessage, t: BotTexts): { body: string; buttons: ReplyButton[] } {
+  const body = t.quote({ ...quote, from: quote.pickupArea, to: quote.dropoffArea });
   const buttons: ReplyButton[] = [
-    { id: `${BUTTON.confirmOrder}${quote.orderId}:${quote.priceUsd}`, title: "Confirm" },
-    { id: `${BUTTON.declineOrder}${quote.orderId}`, title: "No, thanks" },
+    { id: `${BUTTON.confirmOrder}${quote.orderId}:${quote.priceUsd}`, title: t.confirm },
+    { id: `${BUTTON.declineOrder}${quote.orderId}`, title: t.decline },
   ];
   return { body, buttons };
 }
@@ -280,48 +286,51 @@ async function notify(waId: string, orderId: number, body: string, buttons: Repl
 // The rider's reason for "failed" is not in it: it is written for our staff, often in the rider's language.
 export type DeliveryStep = "assigned" | "picked_up" | "delivered" | "failed";
 
-function stepMessage(step: DeliveryStep, order: OrderWithNames): string {
-  const name = `Order #${order.id}`;
+function stepMessage(step: DeliveryStep, order: OrderWithNames, t: BotTexts): string {
   switch (step) {
     case "assigned":
-      return `${name}: ${order.rider?.name ?? "A rider"} will deliver your order 🛵 We'll message you once it's picked up.`;
+      return t.assigned(order.id, order.rider?.name ?? null);
     case "picked_up":
-      return `${name} is picked up and on its way 📦`;
+      return t.pickedUp(order.id);
     case "delivered":
-      return `${name} is delivered ✅ Thank you!`;
+      return t.delivered(order.id);
     case "failed":
-      return `${name}: we're sorry, we couldn't deliver it. Our team will contact you about what comes next.`;
+      return t.failed(order.id);
   }
 }
 
+// Who gets a message about an order
+type Recipient = { waId: string; language: Language | null };
+
 export class WhatsappService {
   // After the order form, when the price is known: the price with Confirm and No, thanks buttons.
-  static async sendQuote(waId: string, quote: QuoteMessage): Promise<boolean> {
-    const { body, buttons } = quoteMessage(quote);
-    return notify(waId, quote.orderId, body, buttons);
+  static async sendQuote(to: Recipient, quote: QuoteMessage): Promise<boolean> {
+    const { body, buttons } = quoteMessage(quote, textsFor(to.language));
+    return notify(to.waId, quote.orderId, body, buttons);
   }
 
   // The same message, when our staff set the price of an order
-  static async sendStaffQuote(waId: string, order: OrderWithNames, priceUsd: string): Promise<boolean> {
-    return WhatsappService.sendQuote(waId, toQuote(order, priceUsd));
+  static async sendStaffQuote(to: Recipient, order: OrderWithNames, priceUsd: string): Promise<boolean> {
+    return WhatsappService.sendQuote(to, toQuote(order, priceUsd));
   }
 
   // After the order form, when our staff must set the price
-  static async sendPriceLater(waId: string, orderId: number): Promise<boolean> {
-    return notify(waId, orderId, `We got your order #${orderId}. Our team will send you the price here soon.`, [
-      TALK_TO_US,
-    ]);
+  static async sendPriceLater(to: Recipient, orderId: number): Promise<boolean> {
+    const t = textsFor(to.language);
+    return notify(to.waId, orderId, t.priceLater(orderId), [talkToUs(t)]);
   }
 
   // Our staff cancelled the order
-  static async sendCancelled(waId: string, orderId: number): Promise<boolean> {
-    return notify(waId, orderId, `Order #${orderId} was cancelled. Questions? Talk to our team.`, [TALK_TO_US]);
+  static async sendCancelled(to: Recipient, orderId: number): Promise<boolean> {
+    const t = textsFor(to.language);
+    return notify(to.waId, orderId, t.cancelled(orderId), [talkToUs(t)]);
   }
 
   // A rider has the order, picked it up, delivered it or could not. null = the order has no client to tell.
   static async sendStep(step: DeliveryStep, order: OrderWithNames): Promise<boolean | null> {
     if (!order.client) return null;
-    return notify(order.client.waId, order.id, stepMessage(step, order), [TALK_TO_US]);
+    const t = textsFor(order.client.language);
+    return notify(order.client.waId, order.id, stepMessage(step, order, t), [talkToUs(t)]);
   }
 
   // POST /api/whatsapp/webhook  (the signature was already checked by the route)

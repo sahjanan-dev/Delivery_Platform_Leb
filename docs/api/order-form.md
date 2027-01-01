@@ -1,11 +1,12 @@
 # OrderForm API contract
 
 The client taps "Send a package" or "Buy & bring" on WhatsApp and gets a private link to a map page
-(`/o/:token`). The page uses two endpoints: one to load the form, one to submit it.
+(`/o/:token`). The page uses three endpoints: one to load the form, one to show the fee, one to submit it.
 
 | Method | URL | Purpose | Success |
 |---|---|---|---|
 | GET | `/api/order-forms/:token` | Load the form | 200 |
+| POST | `/api/order-forms/:token/price` | The fee between two pins, before sending | 200 |
 | POST | `/api/order-forms/:token/submit` | Submit the form and get a price | 201 |
 
 There is no endpoint to create a form: only the WhatsApp bot does that
@@ -45,6 +46,19 @@ Changes nothing, so it can be called any number of times.
 The client's phone number and id are never returned.
 
 **Errors:** 403, 404, 410, 503 (see [Errors](#errors))
+
+## POST /api/order-forms/:token/price
+
+Saves nothing, so the page calls it each time a pin moves. It is not a GET, because the pins would be in the URL.
+
+```json
+{ "pickup": { "lat": 33.8969, "lng": 35.4822 }, "dropoff": { "lat": 33.8869, "lng": 35.5203 } }
+```
+
+**200** `{ "priceUsd": "3.00" }`, or `null` when our staff must set the fee (an errand, a pin outside our zones, or a
+trip with no price). The fee is worked out again on submit, and that one counts.
+
+**Errors:** 400, 403, 404, 410, 503
 
 ## POST /api/order-forms/:token/submit
 
@@ -86,10 +100,10 @@ The client's phone number and id are never returned.
 
 | Field | Type | Required | Rules |
 |---|---|---|---|
-| `lat` | number | yes | -90 to 90 |
-| `lng` | number | yes | -180 to 180 |
+| `lat` | number | without `details` | -90 to 90, with `lng` |
+| `lng` | number | without `details` | -180 to 180, with `lat` |
 | `building`, `floor`, `apartment`, `landmark` | string | no | 1–100 characters each |
-| `details` | string | no | 1–500 characters |
+| `details` | string | without a point | 1–500 characters. Directions, or the whole address of a client who can't use the map |
 
 Any other field is refused (400). In particular the page never sends a price, a zone or a client id:
 the server works them out.
@@ -98,8 +112,8 @@ the server works them out.
 
 1. Checks the token, then the body.
 2. Finds the zone of each point (none when it is outside our zones), and the nearest area of each point (its name is shown to the client).
-3. For a `package` between two zones, reads the fee in `zone_prices`. For an `errand`, a point outside our zones
-   or a trip with no price, there is no fee yet: our staff set it (see [orders.md](orders.md)).
+3. For a `package` between two zones, reads the fee in `zone_prices`. For an `errand`, a point outside our zones,
+   an address in words (no point, so no zone) or a trip with no price, there is no fee yet: our staff set it (see [orders.md](orders.md)).
 4. In **one transaction**:
    - marks the form as submitted, only if it is not submitted or expired yet;
    - creates the order with status `quote` and the fee (null when our staff must set it);

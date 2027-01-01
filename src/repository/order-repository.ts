@@ -154,7 +154,7 @@ const withNamesSelect = {
   assignedAt: true,
   pickedUpAt: true,
   finishedAt: true,
-  client: { select: { id: true, name: true, profileName: true, waId: true } },
+  client: { select: { id: true, name: true, profileName: true, waId: true, language: true } },
   rider: { select: { id: true, name: true, phone: true } },
   pickupArea: { select: { id: true, name: true } },
   dropoffArea: { select: { id: true, name: true } },

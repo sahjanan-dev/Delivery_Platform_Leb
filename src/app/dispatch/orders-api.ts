@@ -128,7 +128,7 @@ export const clientName = (order: Order) =>
   order.client ? (order.client.name ?? order.client.profileName ?? `+${order.client.waId}`) : "No client";
 
 export const placeName = (order: Order, side: "pickup" | "dropoff") =>
-  (side === "pickup" ? order.pickupArea : order.dropoffArea)?.name ?? order[side].zone ?? "Unknown area";
+  (side === "pickup" ? order.pickupArea : order.dropoffArea)?.name ?? order[side].zone ?? (order[side].lat === null ? "No pin" : "Unknown area");
 
 export const timeWords = (date: string) =>
   new Date(date).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });

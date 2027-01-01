@@ -17,19 +17,28 @@ import { phoneSchema } from "@/types/common";
 const textField = z.string().trim().min(1).max(100); // building, floor, apartment, landmark, recipientName
 const longTextField = z.string().trim().min(1).max(500); // details, items, notes
 
-// A point on the map, with optional text to help the rider find the door.
+// A point on the map, with optional text to help the rider find the door. A client who can't use the map writes the
+// address in details instead: without a point there is no zone, so our staff set the fee.
 // lat and lng are plain numbers because orders stores them as Float (addresses uses Decimal).
 const place = z
   .object({
-    lat: z.number().min(-90).max(90),
-    lng: z.number().min(-180).max(180),
+    lat: z.number().min(-90).max(90).optional(),
+    lng: z.number().min(-180).max(180).optional(),
     building: textField.optional(),
     floor: textField.optional(),
     apartment: textField.optional(),
     landmark: textField.optional(),
     details: longTextField.optional(),
   })
-  .strict();
+  .strict()
+  .refine((p) => (p.lat === undefined) === (p.lng === undefined), {
+    message: "lat and lng must be sent together",
+    path: ["lat"],
+  })
+  .refine((p) => p.lat !== undefined || p.details !== undefined, {
+    message: "Send a point (lat and lng), or write the address in details",
+    path: ["details"],
+  });
 
 // The fields both services share.
 // The price, the zones and the client are never accepted from the page: the server works them out.
@@ -52,6 +61,10 @@ const baseForm = z
 export const orderFormToken = z.object({
   token: z.string().min(1).max(100),
 });
+
+// Body of POST /api/order-forms/:token/price: the two pins
+const pin = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).strict();
+export const orderFormPins = z.object({ pickup: pin, dropoff: pin }).strict();
 
 // Body of POST /api/order-forms/:token/submit
 // The rules depend on the service, which is saved on the form (the page does not send it):
@@ -96,6 +109,9 @@ export type OrderFormView = {
   clientName: string | null;
   expiresAt: Date;
 };
+
+// POST /api/order-forms/:token/price -> the fee shown before sending. null when our staff must set it.
+export type OrderFormPrice = { priceUsd: string | null };
 
 // POST /api/order-forms/:token/submit -> the price we offer.
 // priceUsd is a string ("3.00"), like in zone prices, or null when our staff must set the fee:
