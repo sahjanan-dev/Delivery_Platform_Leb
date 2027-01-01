@@ -1,5 +1,5 @@
 import { ClientRepository } from "@/repository/client-repository";
-import { WaMessageRepository } from "@/repository/waMessage-repository";
+import { WaMessageRepository, type QueuedMessage } from "@/repository/waMessage-repository";
 import { ConversationRepository, type ConversationSummary } from "@/repository/conversation-repository";
 import { OrderRepository } from "@/repository/order-repository";
 // orderForm-service imports this file too. That is fine: each uses the other only inside its functions.
@@ -12,14 +12,14 @@ import type { Language, ServiceType } from "@/app/generated/prisma/enums";
 import type { ClientSummary } from "@/types/client-type";
 import type { OrderFormQuote } from "@/types/orderForm-type";
 import type { OrderWithNames } from "@/types/order-type";
-import { webhookPayload, type WaContact, type WaInboundMessage } from "@/types/whatsapp-type";
+import { webhookPayload, type WaInboundMessage } from "@/types/whatsapp-type";
 
 // What happens when a client writes to us on WhatsApp:
-//   1. save the message in wa_messages (a wamid seen before = Meta retrying -> skip it)
-//   2. find the client by wa_id, or create them on their first message
-//   3. a text in another language than before -> remember it, and answer in it
-//   4. answer (and save our reply), unless our staff is talking to the client
-//   5. mark the message as handled
+//   1. saveWebhook: save the message in wa_messages (a wamid seen before = Meta sent it again -> nothing changes)
+//   2. inbox-service.ts takes it from there, and tries again when something below fails
+//   3. handleSaved: find the client by wa_id, or create them on their first message
+//   4. a text in another language than before -> remember it, and answer in it
+//   5. answer (and save our reply), unless our staff is talking to the client
 
 // Clients we must not answer automatically.
 const SILENT_STATUSES = new Set<ClientSummary["status"]>(["blocked","inactive","do_not_deliver"]);
@@ -53,9 +53,9 @@ const menuButtons = (t: BotTexts): ReplyButton[] => [
 
 // Every message we send goes through here: saved as "pending" first, then sent, then marked "sent".
 // So a message is never sent without a row, and a reply already saved is never sent a second time.
-// Returns false when it was not sent because the inbound message already has its reply (a Meta retry).
+// Returns false when it was not sent because the inbound message already has its reply (a second try).
 // If it can't be saved, nothing is sent and the error is thrown.
-// If WhatsApp refuses it, the row is marked "failed" and the error is thrown: Meta's retry sends it again.
+// If WhatsApp refuses it, the row is marked "failed" and the error is thrown: the next try sends it again.
 // If marking it "sent" fails, the client did get it: only logged, and the row stays "pending" so it is never resent.
 type Outgoing = { waId: string; type: string; intended: Prisma.InputJsonValue; replyToId?: number; orderId?: number };
 
@@ -85,7 +85,7 @@ async function sendSaved(out: Outgoing, send: () => Promise<SentMessage>): Promi
 // The client and the inbound message (wa_messages.id) we are answering.
 // One inbound message gets one reply at most (wa_messages.reply_to_id is unique).
 // t: the bot's texts in the client's language
-type Inbound = { client: ClientSummary; messageId: number; t: BotTexts };
+type Inbound = { client: ClientSummary; messageId: number; receivedAt: Date; t: BotTexts };
 
 async function replyText(to: Inbound, body: string): Promise<void> {
   await sendSaved(
@@ -162,7 +162,7 @@ async function answerQuote(to: Inbound, { orderId, ...reply }: QuoteAnswer): Pro
   return replyText(to, to.t.alreadyConfirmed(orderId));
 }
 
-// The reply goes first: if sending fails, the bot is not paused yet, so Meta's retry answers the client.
+// The reply goes first: if sending fails, the bot is not paused yet, so the next try answers the client.
 // If pausing fails after the reply was sent, the retry finds the reply saved, skips it and only pauses.
 async function handOverToHuman(to: Inbound, words: string): Promise<void> {
   await replyText(to, words);
@@ -179,7 +179,7 @@ async function isWithHuman(conversation: ConversationSummary): Promise<boolean> 
 
 // Chooses the answer: the button the client tapped, or the menu for anything else they send.
 async function answer(to: Inbound, message: WaInboundMessage): Promise<void> {
-  const conversation = await ConversationRepository.findOrCreate(to.client.id);
+  const conversation = await ConversationRepository.findOrCreate(to.client.id, to.receivedAt);
   const buttonId = message.interactive?.button_reply?.id;
 
   // Before the check below: an answer to a quote counts even while our staff is talking to the client,
@@ -210,34 +210,11 @@ async function followLanguage(client: ClientSummary, message: WaInboundMessage):
   return ClientRepository.update(client.id, { language });
 }
 
-// Already handled = we found or created the client
-// , sent the reply, and set processedAt.
+// A message as it is saved: what WhatsApp sent, with the client's profile name, which came next to it
+type SavedMessage = WaInboundMessage & { profileName?: string };
 
-async function handleMessage(message: WaInboundMessage, contacts: WaContact[]): Promise<void> {
-  const messageId = await WaMessageRepository.saveInboundIfNew({
-    wamid: message.id,
-    direction: "in",
-    waId: message.from,
-    type: message.type,
-    payload: message as Prisma.InputJsonValue, // came from JSON.parse, so it is plain JSON
-  });
-  if (messageId === null) return; // already handled
-
-  try {
-    const profileName = contacts.find((c) => c.wa_id === message.from)?.profile?.name ?? null;
-    const found = await ClientRepository.findOrCreateByWaId(message.from, profileName);
-
-    if (!SILENT_STATUSES.has(found.status) && !SILENT_TYPES.has(message.type)) {
-      const client = await followLanguage(found, message);
-      await answer({ client, messageId, t: textsFor(client.language) }, message);
-    }
-
-    await WaMessageRepository.markProcessed(messageId);
-  } catch (err) {
-    await WaMessageRepository.markFailed(messageId, err instanceof Error ? err.message : String(err));
-    throw err;
-  }
-}
+const clientOf = (row: QueuedMessage) =>
+  ClientRepository.findOrCreateByWaId(row.waId, (row.payload as SavedMessage).profileName ?? null);
 
 // What the quote message shows
 type QuoteMessage = Pick<OrderFormQuote, "orderId" | "service" | "size" | "pickupArea" | "dropoffArea"> & {
@@ -358,19 +335,48 @@ export class WhatsappService {
   }
 
   // POST /api/whatsapp/webhook  (the signature was already checked by the route)
-  // Messages are handled one after the other so the replies keep the order they came in.
-  static async handleWebhook(body: unknown): Promise<void> {
+  // Only saves the messages, so Meta gets its answer at once. Returns who wrote: inbox-service.ts handles them.
+  static async saveWebhook(body: unknown): Promise<string[]> {
     const payload = webhookPayload.parse(body);
-    if (payload.object !== "whatsapp_business_account") return;
+    if (payload.object !== "whatsapp_business_account") return [];
 
+    const waIds: string[] = [];
     for (const entry of payload.entry) {
       for (const change of entry.changes) {
         if (change.field !== "messages") continue;
-        const contacts = change.value.contacts ?? [];
         for (const message of change.value.messages ?? []) {
-          await handleMessage(message, contacts);
+          const profileName = change.value.contacts?.find((c) => c.wa_id === message.from)?.profile?.name;
+          const saved: SavedMessage = { ...message, profileName };
+          await WaMessageRepository.saveInbound({
+            wamid: message.id,
+            waId: message.from,
+            type: message.type,
+            payload: saved as Prisma.InputJsonValue, // came from JSON.parse, so it is plain JSON
+          });
+          waIds.push(message.from);
         }
       }
     }
+    return waIds;
+  }
+
+  // Answers one saved message. Can be called again after a failure: a reply that was sent is never sent twice.
+  static async handleSaved(row: QueuedMessage): Promise<void> {
+    const message = row.payload as SavedMessage;
+    const found = await clientOf(row);
+    if (SILENT_STATUSES.has(found.status) || SILENT_TYPES.has(message.type)) return;
+    const client = await followLanguage(found, message);
+    await answer(
+      { client, messageId: row.id, receivedAt: row.createdAt, t: textsFor(client.language) },
+      message,
+    );
+  }
+
+  // The bot could not answer, even after trying again: the client appears in our staff's Messages.
+  static async leaveToStaff(row: QueuedMessage): Promise<void> {
+    const client = await clientOf(row);
+    if (SILENT_STATUSES.has(client.status)) return;
+    await ConversationRepository.findOrCreate(client.id, row.createdAt);
+    await ConversationRepository.pauseBot(client.id, new Date(Date.now() + HUMAN_HOURS * 60 * 60 * 1000));
   }
 }

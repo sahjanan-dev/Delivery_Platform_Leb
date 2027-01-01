@@ -1,3 +1,4 @@
+import { InboxService } from "@/services/inbox-service";
 import { WhatsappService } from "@/services/whatsapp-service";
 import { isValidSignature, verifyChallenge } from "@/lib/whatsapp";
 import { handleError, json } from "@/exceptions/handle-error";
@@ -7,8 +8,8 @@ import { handleError, json } from "@/exceptions/handle-error";
 //
 // Meta retries a POST that does not answer 200 (for up to 7 days), so:
 //   - a bad signature or a payload we don't understand -> 4xx (retrying won't help, Meta stops)
-//   - a crash while handling (database down, send failed) -> 500, Meta retries later and
-//     wa_messages makes sure the client is not answered twice.
+//   - saved -> 200 at once. Answering the client comes after that, with our own retries (inbox-service.ts).
+//   - not saved (database down) -> 500, Meta sends it again later.
 
 export class WhatsappRoute {
   // GET /api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=...&hub.challenge=...
@@ -29,7 +30,7 @@ export class WhatsappRoute {
       if (!isValidSignature(rawBody, req.headers.get("x-hub-signature-256"))) {
         return json({ error: { code: "BAD_SIGNATURE", message: "Invalid webhook signature" } }, 401);
       }
-      await WhatsappService.handleWebhook(JSON.parse(rawBody));
+      InboxService.wake(await WhatsappService.saveWebhook(JSON.parse(rawBody)));
       return json({ ok: true });
     } catch (err) {
       return handleError(err);

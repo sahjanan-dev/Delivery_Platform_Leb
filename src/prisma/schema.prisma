@@ -620,6 +620,8 @@ model WaMessage {
   status      String?
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   processedAt DateTime? @map("processed_at") @db.Timestamptz(6)
+  // On a message from a client that is not handled yet: not before this. Null = now. See inbox-service.ts.
+  nextAttemptAt DateTime? @map("next_attempt_at") @db.Timestamptz(6)
 
   // On our reply: the inbound message it answers (wa_messages.id). Unique, so a message gets at most
   // one reply even when Meta retries the webhook. The reply is saved as "pending" before it is sent.
@@ -629,6 +631,7 @@ model WaMessage {
   replyTo WaMessage? @relation("WaMessageReply", fields: [replyToId], references: [id], onDelete: SetNull)
   reply   WaMessage? @relation("WaMessageReply")
   @@index([waId, createdAt], map: "wa_messages_wa_id_idx")
+  @@index([direction, processedAt])
   @@map("wa_messages")
   @@index([orderId])
 }

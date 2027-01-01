@@ -248,6 +248,7 @@ async function main(): Promise<void> {
     stdio: "inherit",
     env: {
       ...process.env,
+      QUIET_LOGS: "1", // see next.config.ts
       APP_URL: APP,
       WHATSAPP_API_URL: `http://localhost:${CHAT_PORT}`,
       WHATSAPP_APP_SECRET: SECRET,

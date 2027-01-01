@@ -4,6 +4,7 @@ import { after, before, beforeEach, test } from "node:test";
 import { prisma } from "@/lib/prisma";
 import { ConversationRoute } from "@/routes/conversation-route";
 import { ConversationService } from "@/services/conversation-service";
+import { InboxService } from "@/services/inbox-service";
 import { OrderService } from "@/services/order-service";
 import { WhatsappService } from "@/services/whatsapp-service";
 import type { StaffActor } from "@/types/actor-types";
@@ -61,8 +62,8 @@ after(async () => {
 
 // ---------- Messages ----------
 
-const sends = (content: object) =>
-  WhatsappService.handleWebhook({
+async function sends(content: object): Promise<void> {
+  const waIds = await WhatsappService.saveWebhook({
     object: "whatsapp_business_account",
     entry: [
       {
@@ -78,6 +79,9 @@ const sends = (content: object) =>
       },
     ],
   });
+  InboxService.wake(waIds);
+  await InboxService.idle();
+}
 const voiceNote = { type: "audio", audio: { id: "1" } };
 const words = (body: string) => ({ type: "text", text: { body } });
 
