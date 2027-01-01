@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { OrderService } from "@/services/order-service";
 import { RiderService } from "@/services/rider-service";
 import type { StaffActor } from "@/types/actor-types";
+import { fakeWhatsapp } from "./fake-whatsapp";
 import { requireLocalDatabase } from "./local-database";
 
 // The rider's share is copied into the order when it is given to them, so a new share never changes an old order.
@@ -31,6 +32,7 @@ let safeToClean = false;
 
 // Only touches what this test makes. Orders go first: the database refuses to delete a client or rider with orders.
 async function removeTestData(): Promise<void> {
+  await prisma.waMessage.deleteMany({ where: { waId: CLIENT_PHONE } });
   await prisma.order.deleteMany({ where: { client: { waId: CLIENT_PHONE } } }); // with their history and links
   await prisma.client.deleteMany({ where: { waId: CLIENT_PHONE } });
   await prisma.rider.deleteMany({ where: { phone: { in: [RIDER_PHONE, OTHER_RIDER_PHONE] } } });
@@ -67,6 +69,7 @@ async function savedShare(id: number) {
 before(async () => {
   requireLocalDatabase();
   safeToClean = true;
+  fakeWhatsapp();
   process.env.APP_URL ||= "http://localhost:3000"; // needed to make the rider's link
 
   await removeTestData(); // left by a run that was stopped halfway

@@ -276,6 +276,24 @@ async function notify(waId: string, orderId: number, body: string, buttons: Repl
   }
 }
 
+// What the client is told at each step of the delivery.
+// The rider's reason for "failed" is not in it: it is written for our staff, often in the rider's language.
+export type DeliveryStep = "assigned" | "picked_up" | "delivered" | "failed";
+
+function stepMessage(step: DeliveryStep, order: OrderWithNames): string {
+  const name = `Order #${order.id}`;
+  switch (step) {
+    case "assigned":
+      return `${name}: ${order.rider?.name ?? "A rider"} will deliver your order 🛵 We'll message you once it's picked up.`;
+    case "picked_up":
+      return `${name} is picked up and on its way 📦`;
+    case "delivered":
+      return `${name} is delivered ✅ Thank you!`;
+    case "failed":
+      return `${name}: we're sorry, we couldn't deliver it. Our team will contact you about what comes next.`;
+  }
+}
+
 export class WhatsappService {
   // After the order form, when the price is known: the price with Confirm and No, thanks buttons.
   static async sendQuote(waId: string, quote: QuoteMessage): Promise<boolean> {
@@ -298,6 +316,12 @@ export class WhatsappService {
   // Our staff cancelled the order
   static async sendCancelled(waId: string, orderId: number): Promise<boolean> {
     return notify(waId, orderId, `Order #${orderId} was cancelled. Questions? Talk to our team.`, [TALK_TO_US]);
+  }
+
+  // A rider has the order, picked it up, delivered it or could not. null = the order has no client to tell.
+  static async sendStep(step: DeliveryStep, order: OrderWithNames): Promise<boolean | null> {
+    if (!order.client) return null;
+    return notify(order.client.waId, order.id, stepMessage(step, order), [TALK_TO_US]);
   }
 
   // POST /api/whatsapp/webhook  (the signature was already checked by the route)

@@ -9,6 +9,7 @@ import { ClientService } from "@/services/client-service";
 import { OrderService } from "@/services/order-service";
 import { ProofService } from "@/services/proof-service";
 import type { StaffActor } from "@/types/actor-types";
+import { fakeWhatsapp } from "./fake-whatsapp";
 import { requireLocalDatabase } from "./local-database";
 
 // A rider can't finish an order without a photo and the location, and our staff can't without saying why.
@@ -38,6 +39,7 @@ let safeToClean = false;
 let dir = ""; // the photos of the tests, away from the real ones
 
 async function removeTestData(): Promise<void> {
+  await prisma.waMessage.deleteMany({ where: { waId: CLIENT_PHONE } });
   const where = { rider: { phone: RIDER_PHONE } };
   const ids = (await prisma.order.findMany({ where, select: { id: true } })).map((o) => o.id);
   await prisma.deliveryProof.deleteMany({ where: { orderId: { in: ids } } });
@@ -76,6 +78,7 @@ const seen = () => ({ status: "picked_up", riderId, priceUsd: "10.00" });
 before(async () => {
   requireLocalDatabase();
   safeToClean = true;
+  fakeWhatsapp();
   process.env.APP_URL ||= "http://localhost:3000";
   dir = mkdtempSync(path.join(tmpdir(), "proofs-"));
   process.env.PROOF_DIR = dir;

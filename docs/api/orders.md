@@ -141,7 +141,8 @@ If the order's status, rider or fee is not what `seen` says any more, nothing ch
 Our staff can do the rider's steps (`picked_up`, `delivered`, `failed`) when the rider calls. They have no photo to
 send, so `delivered` and `failed` need `noProofReason`: why the rider could not do it on their page (their phone died).
 It is saved on the order, and the board shows "No photo" with it.
-The client is not told about the rider's steps yet: that comes once WhatsApp is tested for real.
+The client gets a WhatsApp message at each step: `assigned` (with the rider's name), `picked_up`, `delivered` and `failed`.
+The `failReason` is not in it. A new link for the same rider sends nothing.
 
 ## POST /api/orders/:id/take-back
 
@@ -159,7 +160,7 @@ After `assigned`:
 ```json
 {
   "order": { "id": 152, "status": "assigned", "riderPayUsd": "2.40" },
-  "clientTold": null,
+  "clientTold": true,
   "riderLink": { "url": "https://.../r/Xy...", "rider": { "id": 4, "name": "Hassan", "phone": "96170000000" } }
 }
 ```
