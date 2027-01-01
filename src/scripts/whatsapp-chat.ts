@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { prisma } from "@/lib/prisma";
 import { removeProofFile } from "@/lib/proof-files";
@@ -94,6 +95,34 @@ function receive({ to, text, interactive }: Outgoing): void {
   });
 }
 
+// The files of the pretend client. The app asks for them by id, like it asks Meta.
+// The voice note is two beeps, made here: a WAV file is a short header and then the sound.
+function beeps(): Buffer {
+  const rate = 8000;
+  const sound = Buffer.alloc(rate * 2, 128); // 2 seconds of silence, 8 bits
+  for (let i = 0; i < sound.length; i++) {
+    if (i % rate < rate / 2) sound[i] = 128 + Math.round(40 * Math.sin((2 * Math.PI * 440 * i) / rate));
+  }
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + sound.length, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // not compressed
+  header.writeUInt16LE(1, 22); // one channel
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate, 28);
+  header.writeUInt16LE(1, 32);
+  header.writeUInt16LE(8, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(sound.length, 40);
+  return Buffer.concat([header, sound]);
+}
+const FILES: Record<string, { mime: string; read: () => Buffer }> = {
+  "chat-audio": { mime: "audio/wav", read: beeps },
+  "chat-image": { mime: "image/jpeg", read: () => readFileSync("src/scripts/demo-photo.jpg") },
+};
+
 // ---------- The page and its server ----------
 
 async function readJson(req: IncomingMessage) {
@@ -119,6 +148,16 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     });
     return void answer(res, 200, { messages, orders: orders.map((o) => ({ ...o, url: `${APP}/dispatch?tab=all&order=${o.id}` })) });
   }
+  const fileId = req.method === "GET" ? url.split("/").pop()!.split("?")[0] : "";
+  if (Object.hasOwn(FILES, fileId)) {
+    const { mime, read } = FILES[fileId];
+    if (!url.startsWith("/files/")) {
+      return void answer(res, 200, { url: `http://localhost:${CHAT_PORT}/files/${fileId}`, mime_type: mime, id: fileId });
+    }
+    const file = read();
+    res.writeHead(200, { "Content-Type": mime, "Content-Length": file.length }).end(file);
+    return;
+  }
   // Only JSON: another website open in the browser can't post here
   if (req.method !== "POST" || !req.headers["content-type"]?.startsWith("application/json")) {
     return void answer(res, 404, { error: "Not found" });
@@ -129,7 +168,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return void answer(res, 200, { messaging_product: "whatsapp", messages: [{ id: `wamid.chat-${randomUUID()}` }] });
   }
   if (url === "/say") {
-    const { text, id, title } = body as { text?: string; id?: string; title?: string };
+    const { text, id, title, media } = body as { text?: string; id?: string; title?: string; media?: string };
+    if (media === "audio" || media === "image") {
+      // Like WhatsApp, which sends the id of the file and not the file
+      messages.push({ from: "client", text: media === "audio" ? "🎤 Voice note" : "📷 Photo" });
+      await toWebhook({ type: media, [media]: { id: `chat-${media}` } });
+      return void answer(res, 200, {});
+    }
     messages.push({ from: "client", text: text ?? title ?? "" });
     await toWebhook(
       id
@@ -155,11 +200,11 @@ header b{flex:1}header button{background:none;border:1px solid #fff;color:#fff;b
 #chat{flex:1;overflow:auto;padding:14px}.m{max-width:85%;width:fit-content;margin:0 0 10px;padding:8px 12px;border-radius:10px;background:#fff;white-space:pre-line;overflow-wrap:anywhere}
 .client{margin-left:auto;background:#d9fdd3}.m button,.m a{display:block;width:100%;margin-top:8px;padding:9px;border:1px solid #cfd8dc;border-radius:8px;background:#fff;color:#00695c;font:inherit;font-weight:600;text-align:center;text-decoration:none}
 form{display:flex;gap:8px;padding:10px;background:#f0f0f0}input{flex:1;min-width:0;padding:10px;border:1px solid #bbb;border-radius:20px;font:inherit}
-form button{border:0;border-radius:20px;background:#075e54;color:#fff;padding:0 18px;font:inherit}button{cursor:pointer}#error{color:#a30000;background:#fff;padding:0 14px}
+form button{border:0;border-radius:20px;background:#075e54;color:#fff;padding:0 14px;font:inherit}button{cursor:pointer}#error{color:#a30000;background:#fff;padding:0 14px}
 </style></head><body><main>
 <header><b>Delivery bot (test)</b><button id="over" type="button">Start over</button></header>
 <div id="orders"></div><div id="chat" role="log"></div><div id="error" role="alert"></div>
-<form><input aria-label="Message" placeholder="Write hi" autocomplete="off" maxlength="1000"><button>Send</button></form></main><script>
+<form><input aria-label="Message" placeholder="Write hi" autocomplete="off" maxlength="1000"><button type="button" data-media="audio" title="Send a voice note">🎤</button><button type="button" data-media="image" title="Send a photo">📷</button><button>Send</button></form></main><script>
 const $=(s)=>document.querySelector(s);let shown="";
 const el=(tag,text,parent)=>{const e=document.createElement(tag);e.textContent=text;parent.append(e);return e};
 async function load(){let s;try{s=await(await fetch("/state")).json()}catch{return $("#error").textContent="The chat is stopped. Run npm run chat again."}
@@ -172,6 +217,7 @@ $("#chat").scrollTop=1e9}
 async function post(url,body){$("#error").textContent="";try{const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
 if(!r.ok)$("#error").textContent=(await r.json()).error}catch{$("#error").textContent="The chat is stopped. Run npm run chat again."}load()}
 $("form").onsubmit=(e)=>{e.preventDefault();const text=$("input").value.trim();if(text)post("/say",{text});$("input").value=""};
+for(const b of document.querySelectorAll("[data-media]"))b.onclick=()=>post("/say",{media:b.dataset.media});
 $("#over").onclick=()=>confirm("Delete this test client and their orders?")&&post("/start-over",{});
 load();setInterval(load,1000)</script></body></html>`;
 

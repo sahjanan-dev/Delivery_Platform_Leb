@@ -22,6 +22,7 @@ import {
   listOrder,
   NEXT_STATUSES,
   orderId,
+  retryOrder,
   setOrderPrice,
   takeBackOrder,
   updateOrder,
@@ -78,6 +79,17 @@ async function loadOrder(id: number): Promise<OrderWithNames> {
   const order = await OrderRepository.findById(id);
   if (!order) throw notFound(id);
   return order;
+}
+
+// The client of a new order, or why no order can be made for them
+async function loadOrderingClient(clientId: number) {
+  const client = await ClientRepository.findById(clientId);
+  if (!client) throw new NotFoundException(`No client found with the id ${clientId}.`);
+  if (client.erasedAt) throw new ConflictException("This client's personal data was erased.");
+  if (client.status === "blocked" || client.status === "do_not_deliver") {
+    throw new ConflictException(`This client's status is "${client.status}", so no order can be made for them.`);
+  }
+  return client;
 }
 
 // The fee we can work out without our staff: only a package between two zones that have a price.
@@ -161,12 +173,7 @@ export class OrderService {
   // POST /api/orders: staff type in an order the client already agreed to, so it starts as "new"
   static async create(body: unknown, actor: StaffActor): Promise<OrderWithNames> {
     const input = createOrder.parse(body);
-    const client = await ClientRepository.findById(input.clientId);
-    if (!client) throw new NotFoundException(`No client found with the id ${input.clientId}.`);
-    if (client.erasedAt) throw new ConflictException("This client's personal data was erased.");
-    if (client.status === "blocked" || client.status === "do_not_deliver") {
-      throw new ConflictException(`This client's status is "${client.status}", so no order can be made for them.`);
-    }
+    const client = await loadOrderingClient(input.clientId);
 
     const [pickup, dropoff] = await Promise.all([
       resolvePlace(input.pickup, client.id),
@@ -333,5 +340,42 @@ export class OrderService {
     }
     if (!(await OrderRepository.unassign(id, seen, actor.userId))) throw changedSinceSeen(id);
     return { order: await loadOrder(id), clientTold: null };
+  }
+
+  // POST /api/orders/:id/retry  { priceUsd, seen }
+  // Tries a failed order again, once: a new order with the same details, waiting for a rider. The failed one stays as it
+  // is, with its photo and its rider's pay. A second failure is tried again from the new order.
+  static async retry(params: unknown, body: unknown, actor: StaffActor): Promise<OrderChanged> {
+    const { id } = orderId.parse(params);
+    const { priceUsd, seen } = retryOrder.parse(body);
+    const failed = await loadOrder(id);
+    checkSeen(failed, seen);
+    if (failed.status !== "failed") {
+      throw new ConflictException(`Order ${id} is "${failed.status}". Only a failed order can be tried again.`);
+    }
+    if (failed.clientId === null) throw new ConflictException(`Order ${id} has no client, so it can't be tried again.`);
+    await loadOrderingClient(failed.clientId);
+
+    const newId = await OrderRepository.createRetry(
+      {
+        retryOfOrderId: id,
+        clientId: failed.clientId,
+        service: failed.service,
+        pickup: failed.pickup,
+        dropoff: failed.dropoff,
+        size: failed.size ?? undefined,
+        items: failed.items ?? undefined,
+        recipientName: failed.recipientName ?? undefined,
+        recipientPhone: failed.recipientPhone ?? undefined,
+        notes: failed.notes ?? undefined,
+        codUsd: failed.codUsd ?? undefined,
+        codLbp: failed.codLbp ?? undefined,
+        priceUsd,
+      },
+      actor.userId,
+    );
+    if (newId === null) throw new ConflictException(`Order ${id} was already tried again.`, "ALREADY_RETRIED");
+    const order = await loadOrder(newId);
+    return { order, clientTold: await WhatsappService.sendRetry(order, id) };
   }
 }

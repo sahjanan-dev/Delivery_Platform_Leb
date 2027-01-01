@@ -494,10 +494,8 @@ test("when our answer can't be sent, Meta's retry sends it", async (t) => {
   assert.equal(sent.length, 0);
 });
 
-test("a photo, a voice note or a location gets the menu, a reaction and a delivery receipt get nothing", async () => {
+test("a location gets the menu, a reaction and a delivery receipt get nothing", async () => {
   for (const content of [
-    { type: "image", image: { id: "1", mime_type: "image/jpeg", sha256: "x" } },
-    { type: "audio", audio: { id: "2", mime_type: "audio/ogg; codecs=opus", voice: true } },
     { type: "location", location: { latitude: 33.89, longitude: 35.48 } },
   ]) {
     await says(inbound(content));

@@ -225,6 +225,9 @@ export const changeOrderStatus = z.discriminatedUnion("status", [
 // Body of POST /api/orders/:id/take-back: the order is "new" again and its rider's link stops working
 export const takeBackOrder = z.object({ seen: orderSeen }).strict();
 
+// Body of POST /api/orders/:id/retry: tries a failed order again. Our staff choose the fee of the second trip.
+export const retryOrder = z.object({ priceUsd, seen: orderSeen }).strict();
+
 // Query string: ?limit=20&offset=0&status=new&service=package&needsPrice=true&clientId=7&riderId=2&businessId=3&from=..&to=..
 // needsPrice=true -> only the quotes waiting for our staff to set the fee.
 // All filters optional. from (included) and to (not included) are about createdAt.
@@ -332,6 +335,7 @@ export type OrderEventSummary = {
 
 // GET /api/orders/:id -> the order with its history, oldest first, and the rider's proof once it is finished
 export type OrderDetail = OrderWithNames & {
+  retriedAsOrderId: number | null; // the order that tries this failed one again
   proof: ProofSummary | null;
   events: OrderEventSummary[];
 };

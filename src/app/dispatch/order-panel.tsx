@@ -33,9 +33,9 @@ const TONES: Record<Notice["tone"], string> = {
   bad: "bg-red-50 text-red-800",
 };
 
-type Props = { id: number; version: number; onClose: () => void; onChanged: () => void };
+type Props = { id: number; version: number; onClose: () => void; onOpen: (id: number) => void; onChanged: () => void };
 
-export function OrderPanel({ id, version, onClose, onChanged }: Props) {
+export function OrderPanel({ id, version, onClose, onOpen, onChanged }: Props) {
   const { data: order, error } = useLive<OrderWithHistory>(`/api/orders/${id}`, version);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [sending, setSending] = useState(false);
@@ -92,6 +92,15 @@ export function OrderPanel({ id, version, onClose, onChanged }: Props) {
         <>
           <Details order={order} />
           <Proof order={order} />
+          {order.retryOfOrderId !== null && (
+            <OtherTry words="This is another try of" id={order.retryOfOrderId} onOpen={onOpen} />
+          )}
+          {order.retriedAsOrderId !== null && (
+            <OtherTry words="Tried again as" id={order.retriedAsOrderId} onOpen={onOpen} />
+          )}
+          {order.status === "failed" && order.retriedAsOrderId === null && order.client && (
+            <RetryForm order={order} sending={sending} change={change} />
+          )}
           {/* key: when the status, the price or the rider changes, the forms start again from the new values */}
           {!isFinished(order) && (
             <Actions
@@ -382,7 +391,7 @@ function RiderLinkBox({ link: { url, rider }, orderId }: { link: RiderLink; orde
 
 // ---------- Actions ----------
 
-type ChangePath = "price" | "status" | "take-back";
+type ChangePath = "price" | "status" | "take-back" | "retry";
 
 type ActionsProps = {
   order: Order;
@@ -502,6 +511,53 @@ function Actions({ order, sending, change }: ActionsProps) {
       {mode === "fail" && <FailForm {...form} />}
       {mode === "cancel" && <CancelForm {...form} />}
     </div>
+  );
+}
+
+function OtherTry({ words, id, onOpen }: { words: string; id: number; onOpen: (id: number) => void }) {
+  return (
+    <p className="mt-4 border-t border-zinc-200 pt-4 text-sm">
+      {words}{" "}
+      <button type="button" onClick={() => onOpen(id)} className="min-h-10 font-medium text-emerald-800 underline">
+        order #{id}
+      </button>
+    </p>
+  );
+}
+
+// A failed order is tried again as a new order with the same details. The fee starts as the old one: our staff decide
+// what the second trip costs.
+function RetryForm({ order, sending, change }: ActionsProps) {
+  const [price, setPrice] = useState(order.priceUsd ?? "");
+
+  function retry(e: FormEvent) {
+    e.preventDefault();
+    void change("retry", { priceUsd: price.trim().replace(",", ".") }, "A new order was made, and it needs a rider.");
+  }
+
+  return (
+    <form onSubmit={retry} className="mt-4 space-y-2 border-t border-zinc-200 pt-4">
+      <h3 className="text-sm font-bold">Try this order again</h3>
+      <div className="flex items-end gap-2">
+        <label className="flex-1 text-sm font-medium">
+          Delivery fee of the second trip, in dollars
+          <input
+            value={price}
+            onChange={(e) => setPrice(e.target.value)}
+            required
+            pattern="\s*\d{1,6}([.,]\d{1,2})?\s*"
+            title="An amount in dollars, like 3 or 3.50. 0 when it is free"
+            inputMode="decimal"
+            autoComplete="off"
+            className={INPUT}
+          />
+        </label>
+        <button type="submit" disabled={sending} className={PRIMARY}>
+          Try again
+        </button>
+      </div>
+      <p className="text-sm text-zinc-600">Agree on it with the client first. They get the fee on WhatsApp.</p>
+    </form>
   );
 }
 
@@ -667,7 +723,7 @@ function FailForm({ sending, change, close }: FormProps) {
         />
       </label>
       <NoProofReason value={noProof} onChange={setNoProof} />
-      <p className="text-sm text-zinc-600">This can&apos;t be undone. To try again, make a new order.</p>
+      <p className="text-sm text-zinc-600">This can&apos;t be undone. After that you can try the order again.</p>
       <FormButtons sending={sending} close={close} label="Mark as failed" danger />
     </form>
   );

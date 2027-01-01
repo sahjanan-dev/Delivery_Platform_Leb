@@ -27,7 +27,10 @@ const SILENT_STATUSES = new Set<ClientSummary["status"]>(["blocked","inactive","
 // Messages that need no answer: a reaction is only an emoji put on (or removed from) another message.
 const SILENT_TYPES = new Set(["reaction"]);
 
-// How long the bot stays silent after the client taps "Talk to us".
+// What the bot can't read: our staff must look at it, so the client is handed over to them.
+const STAFF_TYPES = new Set(["audio", "image", "video", "document"]);
+
+// How long the bot stays silent after the client was handed over to our staff.
 const HUMAN_HOURS = 12;
 
 // The ids come back in the webhook when a button is tapped. We act on the id and never on the title,
@@ -161,8 +164,8 @@ async function answerQuote(to: Inbound, { orderId, ...reply }: QuoteAnswer): Pro
 
 // The reply goes first: if sending fails, the bot is not paused yet, so Meta's retry answers the client.
 // If pausing fails after the reply was sent, the retry finds the reply saved, skips it and only pauses.
-async function handOverToHuman(to: Inbound): Promise<void> {
-  await replyText(to, to.t.human);
+async function handOverToHuman(to: Inbound, words: string): Promise<void> {
+  await replyText(to, words);
   await ConversationRepository.pauseBot(to.client.id, new Date(Date.now() + HUMAN_HOURS * 60 * 60 * 1000));
 }
 
@@ -185,6 +188,7 @@ async function answer(to: Inbound, message: WaInboundMessage): Promise<void> {
   if (quoteAnswer) return answerQuote(to, quoteAnswer);
 
   if (await isWithHuman(conversation)) return;
+  if (STAFF_TYPES.has(message.type)) return handOverToHuman(to, to.t.media);
 
   switch (buttonId) {
     case BUTTON.sendPackage:
@@ -192,7 +196,7 @@ async function answer(to: Inbound, message: WaInboundMessage): Promise<void> {
     case BUTTON.buyBring:
       return sendOrderLink(to, "errand");
     case BUTTON.talkToUs:
-      return handOverToHuman(to);
+      return handOverToHuman(to, to.t.human);
     default:
       return sendMenu(to);
   }
@@ -331,6 +335,26 @@ export class WhatsappService {
     if (!order.client) return null;
     const t = textsFor(order.client.language);
     return notify(order.client.waId, order.id, stepMessage(step, order, t), [talkToUs(t)]);
+  }
+
+  // A failed order is tried again, as a new order with its own number and fee
+  static async sendRetry(order: OrderWithNames, failedId: number): Promise<boolean | null> {
+    if (!order.client || order.priceUsd === null) return null;
+    const t = textsFor(order.client.language);
+    return notify(order.client.waId, order.id, t.retry(order.id, failedId, order.priceUsd), [talkToUs(t)]);
+  }
+
+  // Our staff answer a client themselves. Saved with who wrote it. false -> it was not sent.
+  static async sendStaffText(waId: string, body: string, sentBy: { userId: string; name: string }): Promise<boolean> {
+    try {
+      return await sendSaved({ waId, type: "text", intended: { body, sentBy } }, async () => {
+        const { wamid, payload } = await sendText(waId, body);
+        return { wamid, payload: { ...payload, sentBy } };
+      });
+    } catch (err) {
+      console.error("[WhatsappService] message of our staff:", err);
+      return false;
+    }
   }
 
   // POST /api/whatsapp/webhook  (the signature was already checked by the route)
